@@ -122,3 +122,8 @@ test('backend accepts every campus location the lecture form offers', async () =
   const backendIds = JSON.parse(await readFile(new URL('../backend/src/location-ids.json', import.meta.url), 'utf8'));
   assert.deepEqual([...backendIds].sort(), LOCATIONS.map(place => place.id).sort());
 });
+test('FR1: a search over every campus place and room returns well within 1 second', () => {
+  const started = performance.now();
+  for (const query of ['library', 'H', '9', 'ics', 'lab', 'H-201', 'zzz']) { searchCampus(LOCATIONS, BUILDINGS, query, null); searchRooms(query); }
+  assert.ok(performance.now() - started < 1000);
+});
