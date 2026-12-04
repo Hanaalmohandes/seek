@@ -11,6 +11,8 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 
+import { AuthProvider, useAuth } from '@/features/auth';
+import { CatalogProvider, useAnnouncementTaps } from '@/features/facilities';
 import { LocationsProvider } from '@/features/campus';
 import { PersonalHubProvider } from '@/features/personal-hub';
 import { ScheduleProvider } from '@/features/schedule';
@@ -27,29 +29,54 @@ export default function RootLayout() {
     Overpass_800ExtraBold,
   });
 
-  useEffect(() => {
-    if (fontsLoaded || fontError) SplashScreen.hideAsync();
-  }, [fontsLoaded, fontError]);
-
   if (!fontsLoaded && !fontError) return null;
 
   return (
-    <LocationsProvider>
-      <ScheduleProvider>
-        <PersonalHubProvider>
-          <StatusBar style="dark" />
-          <Stack screenOptions={{ contentStyle: { backgroundColor: colors.paper } }}>
-            <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-            <Stack.Screen name="building/[id]" options={{ headerShown: false }} />
-            <Stack.Screen name="directions/[id]" options={{ headerShown: false }} />
-            <Stack.Screen name="facility/[id]" options={{ headerShown: false }} />
-            <Stack.Screen name="announcements" options={{ headerShown: false }} />
-            <Stack.Screen name="favorites" options={{ headerShown: false }} />
-            <Stack.Screen name="lecture/[id]" options={{ headerShown: false }} />
-            <Stack.Screen name="lecture/edit" options={{ headerShown: false, presentation: 'modal' }} />
-          </Stack>
-        </PersonalHubProvider>
-      </ScheduleProvider>
-    </LocationsProvider>
+    <AuthProvider>
+      <CatalogProvider>
+        <LocationsProvider>
+          <PersonalHubProvider>
+            <ScheduleProvider>
+              <StatusBar style="dark" />
+              <AppStack />
+            </ScheduleProvider>
+          </PersonalHubProvider>
+        </LocationsProvider>
+      </CatalogProvider>
+    </AuthProvider>
+  );
+}
+
+function AppStack() {
+  const { status } = useAuth();
+  const ready = status !== 'loading';
+  useAnnouncementTaps(ready && status !== 'signedOut');
+
+  useEffect(() => {
+    if (ready) SplashScreen.hideAsync();
+  }, [ready]);
+
+  if (!ready) return null;
+
+  return (
+    <Stack screenOptions={{ contentStyle: { backgroundColor: colors.paper } }}>
+      <Stack.Protected guard={status === 'signedOut'}>
+        <Stack.Screen name="login" options={{ headerShown: false }} />
+        <Stack.Screen name="sign-up" options={{ headerShown: false }} />
+      </Stack.Protected>
+      <Stack.Protected guard={status !== 'signedOut'}>
+        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="search" options={{ headerShown: false }} />
+        <Stack.Screen name="building/[id]" options={{ headerShown: false }} />
+        <Stack.Screen name="directions/[id]" options={{ headerShown: false }} />
+        <Stack.Screen name="facility/[id]" options={{ headerShown: false }} />
+        <Stack.Screen name="announcements" options={{ headerShown: false }} />
+        <Stack.Screen name="saved-routes" options={{ headerShown: false }} />
+        <Stack.Screen name="calendar-connect" options={{ headerShown: false }} />
+        <Stack.Screen name="favorites" options={{ headerShown: false }} />
+        <Stack.Screen name="lecture/[id]" options={{ headerShown: false }} />
+        <Stack.Screen name="lecture/edit" options={{ headerShown: false, presentation: 'modal' }} />
+      </Stack.Protected>
+    </Stack>
   );
 }

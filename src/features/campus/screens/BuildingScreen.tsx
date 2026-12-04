@@ -10,11 +10,11 @@ import { IconButton } from '@/components/ui/IconButton';
 import { routes, type BuildingParams } from '@/navigation/types';
 import { colors } from '@/theme/tokens';
 
+import { FacilityHours } from '../components/FacilityHours';
 import { BuildingHero } from '../components/BuildingHero';
 import { BuildingPlate } from '../components/BuildingPlate';
 import { LocationCard } from '../components/LocationCard';
 import { LOCATION_TYPES, TYPE_META } from '../data/locations';
-import { SAMPLE_HOURS } from '../data/samples';
 import { useLocations } from '../hooks/useLocations';
 
 function Fact({
@@ -43,10 +43,15 @@ export default function BuildingScreen() {
   const { getBuilding, locationsIn } = useLocations();
   const building = getBuilding(id);
 
+  function goBack() {
+    if (router.canGoBack()) router.back();
+    else router.replace(routes.map());
+  }
+
   if (!building) {
     return (
       <View style={{ paddingTop: insets.top + 8 }} className="flex-1 bg-paper px-5">
-        <IconButton icon="arrow-back" label="Go back" onPress={() => router.back()} />
+        <IconButton icon="arrow-back" label="Go back" onPress={goBack} />
         <View className="flex-1 items-center justify-center gap-3 px-4">
           <View className="h-16 w-16 items-center justify-center rounded-full bg-apricot">
             <Ionicons name="business-outline" size={28} color={colors.navy} />
@@ -74,7 +79,7 @@ export default function BuildingScreen() {
       <View style={{ height: 250 }}>
         <BuildingHero building={building} />
         <View style={{ top: insets.top + 8 }} className="absolute left-5">
-          <IconButton icon="arrow-back" label="Go back" onPress={() => router.back()} />
+          <IconButton icon="arrow-back" label="Go back" onPress={goBack} />
         </View>
       </View>
       <ScrollView
@@ -100,9 +105,10 @@ export default function BuildingScreen() {
         </View>
         <View className="flex-row gap-3">
           <Fact icon="layers-outline" label="Places inside" value={`${places.length}`} />
-          <Fact icon="accessibility" label="Access" value="Step-free" />
-          <Fact icon="time-outline" label="Open Sun–Thu" value={SAMPLE_HOURS} />
+          <Fact icon="accessibility" label="Access" value="Check on site" />
+
         </View>
+        <FacilityHours key={building.id} locationIds={places.map(place => place.id)} />
         <Link href={routes.directions({ id: building.id })} asChild>
           <AppButton label="Get directions" icon="walk" />
         </Link>

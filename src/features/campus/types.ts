@@ -5,11 +5,12 @@ export type CampusLocation = {
   name: string;
   type: LocationType;
   buildingId: string;
+  buildingVerified: boolean;
   floor: number | null;
   detail: string;
 
-  latitude: number;
-  longitude: number;
+  latitude?: number;
+  longitude?: number;
 };
 
 export type MapPoint = { x: number; y: number };

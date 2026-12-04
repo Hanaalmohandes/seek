@@ -1,230 +1,100 @@
-import Ionicons from '@expo/vector-icons/Ionicons';
+import * as Crypto from 'expo-crypto';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState, type PropsWithChildren } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { useRef, useState, type PropsWithChildren } from 'react';
+import { ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-
 import { AppButton } from '@/components/ui/AppButton';
 import { Chip } from '@/components/ui/Chip';
 import { IconButton } from '@/components/ui/IconButton';
 import { Input } from '@/components/ui/Input';
 import { useLocations } from '@/features/campus';
+import { usePersonalHub } from '@/features/personal-hub';
 import { routes, type LectureFormParams } from '@/navigation/types';
-import { colors } from '@/theme/tokens';
-
+import { ROOMS } from '@/features/campus/data/rooms';
+import { DAYS, TYPE_META } from '../data/samples';
+import { LECTURE_REMINDER_OPTIONS, defaultLectureReminder } from '../data/reminders';
 import { Notice } from '../components/Notice';
-import { DAYS, REMINDER_OPTIONS, ROOM_SUGGESTIONS, SAMPLE_DRAFT, SAMPLE_ERRORS, TYPE_META } from '../data/samples';
 import { useSchedule } from '../hooks/useSchedule';
-import type { LectureType } from '../types';
-import { formatTime } from '../utils/time';
+import { validateLecture, type LectureErrors } from '../services/scheduleStore';
+import type { Lecture, LectureType, Day } from '../types';
 
-function Field({ label, error, children }: PropsWithChildren<{ label: string; error?: string | false }>) {
-  return (
-    <View className="gap-2">
-      <Text className="font-semibold text-sm text-slate">{label}</Text>
-      {children}
-      {error && (
-        <View className="flex-row items-center gap-1.5">
-          <Ionicons name="alert-circle" size={14} color={colors.danger} />
-          <Text className="flex-1 font-body text-xs text-danger">{error}</Text>
-        </View>
-      )}
-    </View>
-  );
+function Field({ label, error, children }: PropsWithChildren<{ label: string; error?: string }>) {
+  return <View className="gap-2"><Text className="font-semibold text-sm text-slate">{label}</Text>{children}
+    {!!error && <Text accessibilityLiveRegion="polite" className="font-body text-sm text-danger">{error}</Text>}</View>;
 }
-
-function TimeBox({ label, value, error }: { label: string; value: string; error: boolean }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`${label} ${formatTime(value)}`}
-      className={`flex-1 gap-0.5 rounded-md border-2 bg-surface px-4 py-2.5 active:opacity-80 ${
-        error ? 'border-danger' : 'border-navy'
-      }`}>
-      <Text className="font-body text-xs text-slate">{label}</Text>
-      <View className="flex-row items-center gap-2">
-        <Ionicons name="time-outline" size={18} color={colors.gold} />
-        <Text className="font-heavy text-lg text-navy">{formatTime(value)}</Text>
-      </View>
-    </Pressable>
-  );
-}
-
 export default function LectureFormScreen() {
-  const insets = useSafeAreaInsets();
   const { id } = useLocalSearchParams<LectureFormParams>();
-  const { getLecture } = useSchedule();
-  const { getLocation, getBuilding } = useLocations();
-
+  const { loading, error, reload, getLecture } = useSchedule();
+  if (loading || error) return <View className="flex-1 justify-center gap-4 bg-paper p-5">
+    <Text>{loading ? 'Loading your schedule…' : error}</Text>
+    {!!error && <AppButton label="Retry schedule" onPress={reload} />}
+    <AppButton label="Back to schedule" onPress={() => router.replace(routes.schedule())} />
+  </View>;
   const editing = id ? getLecture(id) : undefined;
-  const start = editing ?? SAMPLE_DRAFT;
-
-  const [courseCode, setCourseCode] = useState(start.courseCode);
-  const [courseName, setCourseName] = useState(start.courseName);
-  const [type, setType] = useState<LectureType>(start.type);
-  const [room, setRoom] = useState(start.room);
-  const [roomLocationId, setRoomLocationId] = useState(editing?.locationId ?? null);
-  const [day, setDay] = useState(start.day);
-  const [reminder, setReminder] = useState<number | null>(start.reminderMinutes);
-  const [reminderTouched, setReminderTouched] = useState(false);
-  const [showErrors, setShowErrors] = useState(false);
-  const [saveFailed, setSaveFailed] = useState(false);
-
-  const roomPlace = roomLocationId ? getLocation(roomLocationId) : undefined;
-  const roomBuilding = roomPlace ? getBuilding(roomPlace.buildingId) : undefined;
-
-  const errors = showErrors && !editing ? SAMPLE_ERRORS : null;
-
-  const onSave = () => {
-    if (!editing) return setShowErrors(true);
-    if (!saveFailed) return setSaveFailed(true);
-    router.back();
-  };
-
-  return (
-    <View className="flex-1 bg-paper">
-      <View style={{ paddingTop: insets.top + 8 }} className="flex-row items-center gap-3 px-5 pb-3">
-        <IconButton icon="close" label="Close without saving" onPress={() => router.back()} />
-        <View className="flex-1">
-          <Text className="font-heavy text-2xl text-navy">{editing ? 'Edit lecture' : 'Add lecture'}</Text>
-          <Text className="font-body text-sm text-slate">
-            {editing ? `${editing.courseCode} ${editing.courseName}` : 'A lecture, lab or tutorial'}
-          </Text>
-        </View>
-      </View>
-      <ScrollView
-        className="flex-1"
-        contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
-        contentContainerClassName="gap-5 px-5 pt-2"
-        keyboardShouldPersistTaps="handled">
-        {errors && (
-          <Notice
-            title="Please fix 4 things before saving"
-            message="The highlighted fields need your attention."
-          />
-        )}
-        {saveFailed && (
-          <Notice
-            title="Couldn’t save your changes"
-            message="Check your connection and press Save again."
-            icon="cloud-offline-outline"
-          />
-        )}
-
-        <Field label="Course" error={errors?.course}>
-          <Input
-            value={courseCode}
-            onChangeText={setCourseCode}
-            placeholder="Course code, e.g. CS 301"
-            icon="book-outline"
-            error={!!errors}
-            autoCapitalize="characters"
-          />
-          <Input
-            value={courseName}
-            onChangeText={setCourseName}
-            placeholder="Course name"
-            icon="text-outline"
-            error={!!errors}
-          />
-        </Field>
-        <Field label="Type">
-          <View className="flex-row gap-2">
-            {(Object.keys(TYPE_META) as LectureType[]).map((t) => (
-              <Chip
-                key={t}
-                label={TYPE_META[t].label}
-                icon={TYPE_META[t].icon as keyof typeof Ionicons.glyphMap}
-                selected={t === type}
-                onPress={() => setType(t)}
-              />
-            ))}
-          </View>
-        </Field>
-        <Field label="Room" error={errors?.room}>
-          <Input
-            value={room}
-            onChangeText={(text) => {
-              setRoom(text);
-              setRoomLocationId(null);
-            }}
-            placeholder="Room, e.g. H-201"
-            icon="location-outline"
-            error={!!errors}
-          />
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-2">
-            {ROOM_SUGGESTIONS.map((r) => (
-              <Chip
-                key={r.room}
-                label={r.label}
-                selected={r.room === room}
-                onPress={() => {
-                  setRoom(r.room);
-                  setRoomLocationId(r.locationId);
-                }}
-              />
-            ))}
-          </ScrollView>
-          {roomBuilding && (
-            <View className="flex-row items-center gap-2">
-              <Ionicons name="checkmark-circle" size={16} color={colors.gold} />
-              <Text className="font-body text-sm text-slate">
-                On the campus map: {roomBuilding.title}, {roomPlace?.name}
-              </Text>
-            </View>
-          )}
-        </Field>
-        <Field label="Day">
-          <View className="flex-row flex-wrap gap-2">
-            {DAYS.map((d) => (
-              <Chip key={d.id} label={d.short} selected={d.id === day} onPress={() => setDay(d.id)} />
-            ))}
-          </View>
-        </Field>
-        <Field label="Time" error={errors ? `${errors.time} ${errors.overlap}` : false}>
-          <View className="flex-row items-center gap-3">
-            <TimeBox label="Starts" value={start.start} error={!!errors} />
-            <Ionicons name="arrow-forward" size={18} color={colors.slate} />
-            <TimeBox label="Ends" value={start.end} error={!!errors} />
-          </View>
-        </Field>
-        <Field label="Remind me">
-          <View className="flex-row flex-wrap gap-2">
-            {REMINDER_OPTIONS.map((m) => (
-              <Chip
-                key={String(m)}
-                label={m === null ? 'Off' : `${m} min`}
-                icon={m === null ? 'notifications-off-outline' : 'notifications-outline'}
-                selected={m === reminder}
-                onPress={() => {
-                  setReminder(m);
-                  setReminderTouched(true);
-                }}
-              />
-            ))}
-          </View>
-          {reminderTouched && reminder !== null && (
-            <Notice
-              title="Notifications are turned off for Seek"
-              message="Allow notifications in Settings to get lecture reminders."
-              icon="notifications-off-outline"
-              actionLabel="Settings"
-            />
-          )}
-        </Field>
-        <View className="gap-3 pt-2">
-          <AppButton label={editing ? 'Save changes' : 'Save lecture'} icon="checkmark" onPress={onSave} />
-          {editing && (
-            <Pressable
-              onPress={() => router.replace(routes.schedule())}
-              accessibilityRole="button"
-              className="flex-row items-center justify-center gap-2 rounded-md py-3 active:bg-danger/10">
-              <Ionicons name="trash-outline" size={18} color={colors.danger} />
-              <Text className="font-heavy text-base text-danger">Delete lecture</Text>
-            </Pressable>
-          )}
-        </View>
-      </ScrollView>
+  if (id && !editing) return <View className="flex-1 justify-center gap-4 bg-paper p-5"><Text>This lecture was not found.</Text><AppButton label="Back to schedule" onPress={() => router.replace(routes.schedule())} /></View>;
+  return <Editor key={id ?? 'new'} editing={editing} />;
+}
+function Editor({ editing }: { editing?: Lecture }) {
+  const insets = useSafeAreaInsets();
+  const { lectures, saving, saveLecture, deleteLecture } = useSchedule();
+  const { locations } = useLocations();
+  const { preferences } = usePersonalHub();
+  const generatedId = useRef(Crypto.randomUUID());
+  const [courseCode, setCourseCode] = useState(editing?.courseCode ?? '');
+  const [courseName, setCourseName] = useState(editing?.courseName ?? '');
+  const [type, setType] = useState<LectureType>(editing?.type ?? 'lecture');
+  const [room, setRoom] = useState(editing?.room ?? '');
+  const [day, setDay] = useState<Day>(editing?.day ?? 'sun');
+  const [start, setStart] = useState(editing?.start ?? '09:00');
+  const [end, setEnd] = useState(editing?.end ?? '10:00');
+  const [lecturer, setLecturer] = useState(editing?.lecturer ?? '');
+  const [reminder, setReminder] = useState<number | null>(() => editing ? editing.reminderMinutes : defaultLectureReminder(preferences));
+  const [errors, setErrors] = useState<LectureErrors>({});
+  const [failure, setFailure] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const roomInfo = ROOMS.find(row => row.code.toLowerCase().replace(/[\s-]/g,'') === room.toLowerCase().replace(/[\s-]/g,''));
+  async function save() {
+    const lecture: Lecture = { id: editing?.id ?? generatedId.current, courseCode, courseName, type, room: roomInfo?.code ?? room, locationId: roomInfo?.locationId ?? '', day, start, end, lecturer, reminderMinutes: reminder };
+    const nextErrors = validateLecture(lecture, lectures, locations.map(place => place.id));
+    setErrors(nextErrors); setFailure('');
+    if (Object.keys(nextErrors).length) return;
+    try { await saveLecture(lecture); router.replace(routes.lecture({ id: lecture.id })); }
+    catch (err) { setFailure(err instanceof Error ? err.message : 'Could not save. Your entries are still here.'); }
+  }
+  async function remove() {
+    if (!editing) return;
+    try { await deleteLecture(editing.id); router.replace(routes.schedule()); }
+    catch { setFailure('Could not delete this lecture. Please try again.'); }
+  }
+  return <View className="flex-1 bg-paper" style={{ paddingTop: insets.top + 8 }}>
+    <View className="flex-row items-center gap-3 px-5 pb-4">
+      <IconButton icon="close" label="Close without saving" onPress={() => { if (!saving) router.replace(routes.schedule()); }} />
+      <Text className="font-heavy text-2xl text-navy">{editing ? 'Edit lecture' : 'Add lecture'}</Text>
     </View>
-  );
+    <ScrollView contentContainerClassName="gap-5 px-5" contentContainerStyle={{ paddingBottom: insets.bottom + 30 }} keyboardShouldPersistTaps="handled">
+      {!!failure && <Notice title="Please try again" message={failure} />}
+      <Field label="Course" error={errors.course}>
+        <Input accessibilityLabel="Course code" placeholder="CS 301" value={courseCode} onChangeText={setCourseCode} editable={!saving} autoCapitalize="characters" />
+        <Input accessibilityLabel="Course name" placeholder="Course name" value={courseName} onChangeText={setCourseName} editable={!saving} />
+      </Field>
+      <Field label="Type"><View className="flex-row flex-wrap gap-2">{(Object.keys(TYPE_META) as LectureType[]).map(value => <Chip key={value} label={TYPE_META[value].label} selected={type === value} onPress={() => { if (!saving) setType(value); }} />)}</View></Field>
+      <Field label="Room" error={errors.room}>
+        <Input accessibilityLabel="Room code" placeholder="H-201" value={room} onChangeText={setRoom} editable={!saving} />
+        <View className="flex-row flex-wrap gap-2">{ROOMS.map(value => <Chip key={value.id} label={value.code} selected={room === value.code} onPress={() => { if (!saving) setRoom(value.code); }} />)}</View>
+      </Field>
+      <Field label="Day"><View className="flex-row flex-wrap gap-2">{DAYS.map(value => <Chip key={value.id} label={value.short} selected={day === value.id} onPress={() => { if (!saving) setDay(value.id); }} />)}</View></Field>
+      <Field label="Time" error={[errors.time,errors.overlap].filter(Boolean).join(' ')}>
+        <Text className="font-body text-sm text-slate">Use 24-hour times, HH:MM.</Text>
+        <Input accessibilityLabel="Start time" placeholder="09:00" value={start} onChangeText={setStart} editable={!saving} maxLength={5} />
+        <Input accessibilityLabel="End time" placeholder="10:00" value={end} onChangeText={setEnd} editable={!saving} maxLength={5} />
+      </Field>
+      <Field label="Lecturer (optional)"><Input accessibilityLabel="Lecturer" value={lecturer} onChangeText={setLecturer} editable={!saving} /></Field>
+      <Field label="Remind me"><View className="flex-row flex-wrap gap-2">{LECTURE_REMINDER_OPTIONS.map(value => <Chip key={String(value)} label={value === null ? 'Off' : value + ' min'} selected={reminder === value} onPress={() => { if (!saving) setReminder(value); }} />)}</View>
+        <Text className="font-body text-sm text-slate">Enable phone notifications from Schedule. Class reminders in Profile must also be on.</Text>
+      </Field>
+      <AppButton disabled={saving} label={saving ? 'Saving…' : editing ? 'Save changes' : 'Save lecture'} onPress={() => void save()} />
+      {editing && <AppButton disabled={saving} label="Delete lecture" variant="ghost" icon="trash-outline" onPress={() => setDeleting(true)} />}
+      {deleting && <View className="gap-3"><Text>Delete this lecture and its reminder?</Text><AppButton disabled={saving} label="Confirm delete" onPress={() => void remove()} /><AppButton disabled={saving} label="Keep lecture" variant="ghost" onPress={() => setDeleting(false)} /></View>}
+    </ScrollView>
+  </View>;
 }

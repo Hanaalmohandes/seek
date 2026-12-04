@@ -1,4 +1,4 @@
-import { DEFAULT_REMINDER_MINUTES } from '@/features/schedule';
+import { DEFAULT_REMINDER_MINUTES } from '@/features/schedule/config';
 
 import type { Preferences, Profile } from '../types';
 

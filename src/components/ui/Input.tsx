@@ -8,25 +8,27 @@ type Props = Omit<TextInputProps, 'style'> & {
   onChangeText: (text: string) => void;
   icon?: keyof typeof Ionicons.glyphMap;
   error?: boolean;
+  tone?: 'light' | 'navy';
 };
 
-export function Input({ value, onChangeText, icon, error = false, ...rest }: Props) {
+export function Input({ value, onChangeText, icon, error = false, tone = 'light', ...rest }: Props) {
+  const navy = tone === 'navy';
+  const frame = navy
+    ? `border bg-navy ${error ? 'border-danger' : 'border-gold'}`
+    : `border-2 bg-surface ${error ? 'border-danger' : 'border-navy'}`;
   return (
-    <View
-      className={`flex-row items-center gap-2 rounded-md border-2 bg-surface px-4 ${
-        error ? 'border-danger' : 'border-navy'
-      }`}>
-      {icon && <Ionicons name={icon} size={18} color={colors.navy} />}
+    <View className={`flex-row items-center gap-2 rounded-md px-4 ${frame}`}>
+      {icon && <Ionicons name={icon} size={18} color={navy ? colors.surface : colors.navy} />}
       <TextInput
         value={value}
         onChangeText={onChangeText}
-        placeholderTextColor={colors.slate}
-        className="flex-1 py-3 font-body text-base text-navy outline-none"
+        placeholderTextColor={navy ? '#C9D3E0' : colors.slate}
+        className={`flex-1 py-3 font-body text-base outline-none ${navy ? 'text-white' : 'text-navy'}`}
         {...rest}
       />
       {value.length > 0 && (
-        <Pressable onPress={() => onChangeText('')} accessibilityRole="button" accessibilityLabel="Clear" hitSlop={10}>
-          <Ionicons name="close-circle" size={20} color={colors.slate} />
+        <Pressable onPress={() => onChangeText('')} accessibilityRole="button" accessibilityLabel="Clear search text" hitSlop={10}>
+          <Ionicons name="close-circle" size={20} color={navy ? colors.surface : colors.slate} />
         </Pressable>
       )}
     </View>

@@ -2,7 +2,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { router } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { announcements } from '@/features/facilities';
+import { useCatalog } from '@/features/facilities';
 import { formatTime, useSchedule, type Day } from '@/features/schedule';
 import { routes } from '@/navigation/types';
 import { fonts } from '@/theme/tokens';
@@ -11,7 +11,8 @@ import { C, Screen, Header, Card, SectionTitle, common } from '../components/Hub
 import { usePersonalHub } from '../hooks/usePersonalHub';
 
 export default function HomeScreen() {
-  const { lecturesOn } = useSchedule();
+  const { lecturesOn, loading: scheduleLoading, error: scheduleError } = useSchedule();
+  const { announcements } = useCatalog();
   const { profile, favoriteIds, loading, loadError, reload } = usePersonalHub();
   const name = profile.name;
   const savedCount = favoriteIds.length;
@@ -40,7 +41,7 @@ export default function HomeScreen() {
         <Pressable accessibilityRole="button" onPress={() => void reload()}><Text style={s.action}>Retry saved details</Text></Pressable>
       </View>}
       <View style={s.statsRow}>
-        <View style={s.statCard}><Text style={s.statNumber}>{String(lectures.length).padStart(2, '0')}</Text><Text style={s.statLabel}>Lectures today</Text></View>
+        <View style={s.statCard}><Text style={s.statNumber}>{scheduleLoading || scheduleError ? '—' : String(lectures.length).padStart(2, '0')}</Text><Text style={s.statLabel}>Lectures today</Text></View>
         <Pressable accessibilityRole="button" accessibilityLabel={loading ? 'Loading saved places' : loadError ? 'Saved places unavailable' : `${savedCount} saved places`} onPress={() => router.push(routes.favorites())} style={[s.statCard, s.statCardPale]}>
           <Text style={[s.statNumber, { color: C.navy }]}>{loading || loadError ? '—' : String(savedCount).padStart(2, '0')}</Text><Text style={[s.statLabel, { color: C.muted }]}>Saved places</Text>
         </Pressable>
@@ -62,7 +63,7 @@ export default function HomeScreen() {
         {next ? <>
           <View style={common.between}>
             <View style={s.nextBadge}><Ionicons name="time-outline" size={13} color={C.navy} /><Text style={s.nextBadgeText}>{next.start <= time ? 'IN PROGRESS' : 'NEXT CLASS'}</Text></View>
-            <Text style={s.sample}>Sample timetable</Text>
+            <Text style={s.sample}>Your timetable</Text>
           </View>
           <Text style={s.nextTitle}>{next.courseName}</Text>
           <View style={s.detailLine}><Ionicons name="time-outline" size={16} color={C.muted} /><Text style={s.detailText}>{formatTime(next.start)} – {formatTime(next.end)}</Text></View>
@@ -71,7 +72,7 @@ export default function HomeScreen() {
           <Pressable style={common.between} accessibilityRole="button" onPress={() => router.push(routes.directions({ id: next.locationId }))}>
             <Text style={s.action}>Get directions</Text><Ionicons name="arrow-forward" size={16} color={C.navy} />
           </Pressable>
-        </> : <><Ionicons name="sunny-outline" size={28} color={C.gold} /><Text style={s.nextTitle}>A little room to breathe</Text><Text style={s.detailText}>No more classes in today’s sample timetable. Explore campus or check your next day.</Text></>}
+        </> : <><Ionicons name="sunny-outline" size={28} color={C.gold} /><Text style={s.nextTitle}>A little room to breathe</Text><Text style={s.detailText}>No more classes in your timetable. Explore campus or check your next day.</Text></>}
       </Card>
       <SectionTitle title="Today's lectures" action="See all" onAction={() => router.push(routes.schedule())} />
       {lectures.map(lecture => <Pressable key={lecture.id} accessibilityRole="button" onPress={() => router.push(routes.lecture({ id: lecture.id }))}>
@@ -86,7 +87,7 @@ export default function HomeScreen() {
       {notice && <Card>
         <View style={common.row}>
           <View style={s.announcementIcon}><Ionicons name="megaphone-outline" size={20} color={C.navy} /></View>
-          <View style={{ flex: 1 }}><Text style={s.announcementTag}>CAMPUS NEWS · EXAMPLE</Text><Text style={s.announcementTitle}>{notice.en.title}</Text></View>
+          <View style={{ flex: 1 }}><Text style={s.announcementTag}>CAMPUS NEWS</Text><Text style={s.announcementTitle}>{notice.en.title}</Text></View>
         </View>
         <Text style={s.announcementBody}>{notice.en.body}</Text>
       </Card>}

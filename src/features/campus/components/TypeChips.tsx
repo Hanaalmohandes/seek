@@ -21,6 +21,7 @@ export function TypeChips({ value, onChange }: Props) {
           label={type ? TYPE_META[type].label : 'All'}
           icon={type ? (TYPE_META[type].icon as keyof typeof Ionicons.glyphMap) : undefined}
           selected={value === type}
+          tone="navy"
           onPress={() => onChange(type)}
         />
       ))}

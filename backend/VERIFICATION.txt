@@ -1,0 +1,25 @@
+Seek shared backend • 28 November 2026
+
+Environment: Node 22.23.5, Java 21, demo-seek emulators.
+Validation used the public client adapter, two temporary accounts and the exported Firebase HTTPS handler.
+
+ok 1 - seed is repeatable and the app reads joined bilingual campus data
+ok 2 - authentication and maintainer roles protect catalog access
+ok 3 - profile is private, uses the Auth email and permits only approved fields
+ok 4 - profile-photo upload enforces ownership and accepted image type
+ok 5 - callable supports create, edit, adjacent classes and repeated delete
+ok 6 - simultaneous overlapping inserts result in exactly one saved class
+ok 7 - students cannot change another timetable or bypass schedule validation
+ok 8 - callable rejects a write without a Firebase session
+
+PASS npm start and emulator dashboard (HTTP 200)
+PASS npm run seed, documents added: 8
+PASS npm run seed, documents added: 0
+
+Live FCM delivery, shared Firebase hosting and Expo phone integration were not exercised.
+
+Development record
+User prompt, verbatim:
+can you create the sepertae backend now or do we have to do it when everyone is done with their phase 2 , or can we use their phase 1 only to make the backend
+
+Generated source and test files are included in this folder. Record the team’s actual adaptations and reasons in its student-written AI log.

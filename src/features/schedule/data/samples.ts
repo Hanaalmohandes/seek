@@ -19,8 +19,6 @@ export const TYPE_META: Record<LectureType, { label: string; icon: string }> = {
   tutorial: { label: 'Tutorial', icon: 'people-outline' },
 };
 
-export const REMINDER_OPTIONS: (number | null)[] = [null, 5, 10, 15, 30];
-
 export const ROOM_SUGGESTIONS = [
   { locationId: 'ics', room: 'H-201', label: 'H-201, ICS' },
   { locationId: 'ics', room: 'H Lab 3', label: 'H Lab 3, ICS' },
