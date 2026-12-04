@@ -7,7 +7,7 @@ import { CALENDAR_SCOPE } from '../services/googleCalendar';
 WebBrowser.maybeCompleteAuthSession();
 const clientId = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID;
 export function GoogleCalendarSync() {
-  return clientId ? <Configured /> : <View className="gap-2 rounded-2xl border border-line p-4"><Text className="font-heavy text-base text-navy">Google Calendar</Text><Text className="font-body text-sm text-slate">Google Calendar has not been configured for this app yet. Your lectures still save on this device.</Text></View>;
+  return clientId ? <Configured /> : <View className="gap-2 rounded-2xl border border-line p-4"><Text className="font-heavy text-base text-navy">Google Calendar</Text><Text className="font-body text-sm text-slate">Google Calendar has not been configured for this app yet. Your lectures are still saved in Seek.</Text></View>;
 }
 function Configured() {
   const [request, , prompt] = Google.useAuthRequest({ webClientId: clientId, scopes: [CALENDAR_SCOPE], responseType: ResponseType.Token, redirectUri: makeRedirectUri({ path: 'calendar-connect' }) });

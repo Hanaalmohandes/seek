@@ -13,3 +13,10 @@ export function toMinutes(t: string) {
 export function reminderLabel(minutes: number | null) {
   return minutes === null ? 'Off' : `${minutes} min before`;
 }
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function formatDate(iso: string) {
+  const [, month, day] = iso.split('-').map(Number);
+  return month >= 1 && month <= 12 && day ? `${day} ${MONTHS[month - 1]}` : iso;
+}

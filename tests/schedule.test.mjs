@@ -69,3 +69,49 @@ test('resync preserves the first occurrence date of an existing weekly lecture',
   });
   assert.equal(updated.start.dateTime,existing.start.dateTime);
 });
+
+
+import { reminderTrigger } from '../src/features/schedule/utils/reminderTime.ts';
+import { fetchUpcomingHolidays, toHolidayFailure } from '../src/features/schedule/services/holidays.ts';
+test('Mohanad cases: valid lecture, end before start, overlap with CS 310', () => {
+  const existing = [{ ...base, id: 'a', courseCode: 'CS 310', courseName: 'Distributed Systems', day: 'mon', start: '10:00', end: '11:30' }];
+  const draft = { ...base, id: 'b', day: 'mon', start: '12:00', end: '13:30' };
+  assert.deepEqual(validateLecture(draft, existing, ['ics']), {});
+  assert.ok(validateLecture({ ...draft, start: '11:00', end: '10:30' }, existing, ['ics']).time);
+  assert.match(validateLecture({ ...draft, start: '09:00', end: '10:30' }, existing, ['ics']).overlap, /CS 310/);
+});
+test('reminderTrigger: before the lecture, off when null, previous day before midnight', () => {
+  assert.deepEqual(reminderTrigger({ day: 'sun', start: '09:00', reminderMinutes: 15 }), { weekday: 1, hour: 8, minute: 45 });
+  assert.equal(reminderTrigger({ day: 'sun', start: '09:00', reminderMinutes: null }), null);
+  assert.deepEqual(reminderTrigger({ day: 'sun', start: '00:10', reminderMinutes: 30 }), { weekday: 7, hour: 23, minute: 40 });
+  assert.deepEqual(reminderTrigger({ day: 'thu', start: '00:30', reminderMinutes: 60 }), { weekday: 4, hour: 23, minute: 30 });
+});
+test('public holidays: no key, offline, API error and a parsed response', async () => {
+  await assert.rejects(fetchUpcomingHolidays(3, ''), /no-key/);
+  await assert.rejects(fetchUpcomingHolidays(3, 'k', async () => { throw new Error('net'); }), /offline/);
+  await assert.rejects(fetchUpcomingHolidays(3, 'k', async () => new Response('', { status: 500 })), /api/);
+  let asked = '';
+  const rows = await fetchUpcomingHolidays(2, 'k', async url => { asked = String(url); return Response.json({ items: [{ id: 'x', summary: 'Revolution Day', start: { date: '2027-01-25' } }, { id: 'y', start: { dateTime: '2027-04-20T00:00:00Z' } }] }); });
+  assert.match(asked, /maxResults=2/);
+  assert.deepEqual(rows, [{ id: 'x', name: 'Revolution Day', date: '2027-01-25' }, { id: 'y', name: 'Holiday', date: '2027-04-20' }]);
+  assert.equal(toHolidayFailure(new Error('weird')), 'api');
+});
+import { nextLectureId } from '../src/features/schedule/utils/week.ts';
+test('report 5.3: the next class today is marked, finished classes are not', () => {
+  const rows = [{ id: 'a', day: 'sun', start: '09:00', end: '10:00' }, { id: 'b', day: 'sun', start: '11:00', end: '12:00' }, { id: 'c', day: 'mon', start: '08:00', end: '09:00' }];
+  assert.equal(nextLectureId(rows, new Date(2026, 11, 6, 9, 30)), 'a');
+  assert.equal(nextLectureId(rows, new Date(2026, 11, 6, 10, 30)), 'b');
+  assert.equal(nextLectureId(rows, new Date(2026, 11, 6, 13, 0)), null);
+  assert.equal(nextLectureId(rows, new Date(2026, 11, 4, 9, 0)), null);
+});
+test('FR6: each problem gets its own message', () => {
+  const v = l => validateLecture({ ...base, ...l }, [], ['ics']);
+  assert.equal(v({ courseName: '' }).course, 'Enter the course code and name.');
+  assert.equal(v({ room: '' }).room, 'Enter a room.');
+  assert.match(v({ locationId: 'nowhere' }).room, /isn’t on the campus map/);
+  assert.equal(v({ start: '11:00', end: '10:30' }).time, 'End time must be after the start time.');
+  assert.ok(v({ reminderMinutes: 7 }).reminder);
+  const both = v({ courseName: '', reminderMinutes: 7 });
+  assert.ok(both.course && both.reminder);
+  assert.equal(validateLecture({ ...base, id: 'n', start: '09:30', end: '10:30' }, [{ ...base, courseName: 'Mobile' }], ['ics']).overlap, 'Overlaps with CS 301 Mobile, Sun 09:00 – 10:00.');
+});

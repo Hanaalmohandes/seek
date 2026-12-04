@@ -89,7 +89,7 @@ function Editor({ editing }: { editing?: Lecture }) {
         <Input accessibilityLabel="End time" placeholder="10:00" value={end} onChangeText={setEnd} editable={!saving} maxLength={5} />
       </Field>
       <Field label="Lecturer (optional)"><Input accessibilityLabel="Lecturer" value={lecturer} onChangeText={setLecturer} editable={!saving} /></Field>
-      <Field label="Remind me"><View className="flex-row flex-wrap gap-2">{LECTURE_REMINDER_OPTIONS.map(value => <Chip key={String(value)} label={value === null ? 'Off' : value + ' min'} selected={reminder === value} onPress={() => { if (!saving) setReminder(value); }} />)}</View>
+      <Field label="Remind me" error={errors.reminder}><View className="flex-row flex-wrap gap-2">{LECTURE_REMINDER_OPTIONS.map(value => <Chip key={String(value)} label={value === null ? 'Off' : value + ' min'} selected={reminder === value} onPress={() => { if (!saving) setReminder(value); }} />)}</View>
         <Text className="font-body text-sm text-slate">Enable phone notifications from Schedule. Class reminders in Profile must also be on.</Text>
       </Field>
       <AppButton disabled={saving} label={saving ? 'Saving…' : editing ? 'Save changes' : 'Save lecture'} onPress={() => void save()} />

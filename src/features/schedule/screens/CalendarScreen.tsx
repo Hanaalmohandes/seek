@@ -11,8 +11,9 @@ import { colors } from '@/theme/tokens';
 import { LectureCard } from '../components/LectureCard';
 import { Notice } from '../components/Notice';
 import { WeekGrid } from '../components/WeekGrid';
-import { currentWeek } from '../utils/week';
+import { currentWeek, nextLectureId } from '../utils/week';
 import { GoogleCalendarSync } from '../components/GoogleCalendarSync';
+import { HolidaysCard } from '../components/HolidaysCard';
 import { AppButton } from '@/components/ui/AppButton';
 const week = currentWeek();
 const DAYS = week.days;
@@ -32,6 +33,7 @@ export default function CalendarScreen() {
   const [notificationMessage, setNotificationMessage] = useState('');
 
   const dayLectures = lecturesOn(day);
+  const nextId = nextLectureId(lectures);
   const dayInfo = DAYS.find((d) => d.id === day)!;
 
   return (
@@ -64,6 +66,7 @@ export default function CalendarScreen() {
         </View>
         <View className="gap-3 px-5">
           <GoogleCalendarSync />
+          <HolidaysCard />
           {loading && <Text>Loading your schedule…</Text>}
           {!!error && <Notice title="Schedule unavailable" message={error} actionLabel="Retry" onAction={reload} />}
           {Platform.OS !== 'web' && <AppButton label="Enable lecture reminders" variant="secondary" onPress={() => { void enableReminders().then(() => setNotificationMessage('Lecture reminders enabled.')).catch(err => setNotificationMessage(err.message)); }} />}
@@ -117,7 +120,7 @@ export default function CalendarScreen() {
                 </View>
               ) : (
                 dayLectures.map((l) => (
-                  <LectureCard key={l.id} lecture={l} now={false} />
+                  <LectureCard key={l.id} lecture={l} now={l.id === nextId} />
                 ))
               )}
             </View>
