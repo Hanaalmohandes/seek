@@ -1,0 +1,2097 @@
+diff --git a/backend/README.md b/backend/README.md
+--- a/backend/README.md
++++ b/backend/README.md
+@@ -82,4 +82,4 @@
+ 
+ The ZIP targets the local demo project. When the team chooses its own staging Firebase project, enable Email/Password Auth, Firestore and Storage, configure Functions and FCM, and confirm the project's billing settings before deploying. From backend, use the Firebase CLI with that explicit project ID to deploy Firestore rules/indexes, Storage rules and the seek Functions codebase. Use authorized staging data for the shared project; the seed script targets the local emulator only.
+ 
+-The team's remaining integration work includes replacing sample arrays in providers, handling mobile offline caching and retries, connecting local reminders and calendar export, and testing profile images, map tiles and notifications on real devices. Record actual contributions, prompts, code and test outcomes in the student-written coursework log.
++Maya's Facilities module signs in anonymously and reads facilities and notices from these collections. It caches successful reads per backend on the device. Her phone build uses the separate notifyFacilityDevices function and per-device Expo push tokens. Other clients can still use the FCM topic above. The report form creates a private reports document. See ../START_HERE.md for the integrated launcher, phone setup and checks.
+diff --git a/backend/firestore.rules b/backend/firestore.rules
+--- a/backend/firestore.rules
++++ b/backend/firestore.rules
+@@ -50,5 +50,33 @@
+         && request.resource.data.date is timestamp
+         && request.resource.data.notify is bool;
+     }
++    match /reports/{id} {
++      allow create: if signedIn()
++        && request.resource.data.keys().hasOnly(['facilityId','category','message','ownerId','status','createdAt'])
++        && request.resource.data.ownerId == request.auth.uid
++        && request.resource.data.facilityId is string
++        && exists(/databases/$(database)/documents/facilities/$(request.resource.data.facilityId))
++        && request.resource.data.category in ['Incorrect information','Access issue','Maintenance','Other']
++        && request.resource.data.message is string
++        && request.resource.data.message.size() >= 10 && request.resource.data.message.size() <= 500
++        && request.resource.data.message.matches('(?s)\\S.*\\S')
++        && request.resource.data.status == 'new' && request.resource.data.createdAt == request.time;
++      allow read, update, delete: if false;
++    }
++    match /pushTokens/{id} {
++      allow create: if signedIn() && validToken() && request.resource.data.ownerId == request.auth.uid;
++      allow update: if signedIn() && validToken() && resource.data.ownerId == request.auth.uid
++        && request.resource.data.ownerId == resource.data.ownerId && request.resource.data.token == resource.data.token;
++      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
++      allow read: if false;
++      function validToken() {
++        return request.resource.data.keys().hasOnly(['token','ownerId','enabled','language','updatedAt'])
++          && request.resource.data.token is string && request.resource.data.token.size() < 256
++          && id == request.resource.data.token
++          && request.resource.data.token.matches('(Expo|Exponent)PushToken\\[[-a-zA-Z0-9_]+\\]')
++          && request.resource.data.ownerId is string && request.resource.data.enabled is bool
++          && request.resource.data.language in ['en','ar'] && request.resource.data.updatedAt == request.time;
++      }
++    }
+   }
+ }
+diff --git a/backend/src/facilityPush.mjs b/backend/src/facilityPush.mjs
+new file mode 100644
+--- /dev/null
++++ b/backend/src/facilityPush.mjs
+@@ -0,0 +1,82 @@
++import { onDocumentCreated } from 'firebase-functions/v2/firestore';
++import { getFirestore, FieldValue } from 'firebase-admin/firestore';
++// Class-project push pipeline. Publish a NEW document to send an alert.
++// Firebase triggers are at-least-once. A delivery record suppresses repeat events.
++export const notifyFacilityDevices = onDocumentCreated(
++  { document: 'announcements/{id}', region: 'europe-west1', retry: false },
++  async (event) => {
++    const a = event.data?.data();
++    if (
++      process.env.FUNCTIONS_EMULATOR === 'true' ||
++      !a?.notify ||
++      !a?.en?.title ||
++      !a?.en?.body ||
++      !a.facilityId
++    )
++      return;
++    const db = getFirestore();
++    const log = db.collection('notificationDeliveries').doc(event.params.id);
++    try {
++      await log.create({
++        status: 'sending',
++        createdAt: FieldValue.serverTimestamp(),
++      });
++    } catch (e) {
++      if (e.code === 6) return;
++      throw e;
++    }
++    try {
++      const tokens = await db.collection('pushTokens').where('enabled', '==', true).get();
++      const recipients = tokens.docs;
++      const ticketIds = [];
++      let rejected = 0;
++      for (let start = 0; start < recipients.length; start += 100) {
++        const batch = recipients.slice(start, start + 100);
++        const messages = batch.map((d) => {
++          const t = d.data();
++          const ar = t.language === 'ar' && a.ar?.title && a.ar?.body;
++          return {
++            to: t.token,
++            title: ar ? a.ar.title : a.en.title,
++            body: (ar ? a.ar.body : a.en.body).slice(0, 180),
++            sound: 'default',
++            channelId: 'announcements',
++            data: { announcementId: event.params.id, facilityId: a.facilityId },
++          };
++        });
++        const response = await fetch('https://exp.host/--/api/v2/push/send', {
++          method: 'POST',
++          headers: { 'Content-Type': 'application/json' },
++          body: JSON.stringify(messages),
++        });
++        if (!response.ok) throw new Error(`Expo push HTTP ${response.status}`);
++        const result = await response.json();
++        if (!Array.isArray(result.data) || result.data.length !== batch.length)
++          throw new Error('Unexpected push service response');
++        for (let i = 0; i < result.data.length; i++) {
++          const ticket = result.data[i];
++          if (ticket.status === 'ok') ticketIds.push(ticket.id);
++          else {
++            rejected++;
++            if (ticket.details?.error === 'DeviceNotRegistered') await batch[i].ref.delete();
++          }
++        }
++      }
++      await log.update({
++        status: rejected ? 'rejected-tickets' : 'submitted',
++        rejected,
++        ticketIds,
++        finishedAt: FieldValue.serverTimestamp(),
++      });
++      // A ticket means Expo accepted the message, not that the phone received it.
++      // Production follow-up: poll receipts, retry transient failures and prune stale tokens.
++    } catch (e) {
++      await log.update({
++        status: 'failed',
++        error: String(e.message),
++        finishedAt: FieldValue.serverTimestamp(),
++      });
++      throw e;
++    }
++  }
++);
+diff --git a/backend/src/index.mjs b/backend/src/index.mjs
+--- a/backend/src/index.mjs
++++ b/backend/src/index.mjs
+@@ -30,3 +30,5 @@
+     });
+   }
+ );
++
++export { notifyFacilityDevices } from './facilityPush.mjs';
+diff --git a/backend/test/backend.test.mjs b/backend/test/backend.test.mjs
+--- a/backend/test/backend.test.mjs
++++ b/backend/test/backend.test.mjs
+@@ -5,7 +5,7 @@
+ import { initializeApp as adminApp, deleteApp as deleteAdmin } from 'firebase-admin/app';
+ import { getAuth as adminAuth } from 'firebase-admin/auth';
+ import { createUserWithEmailAndPassword } from 'firebase/auth';
+-import { doc, getDoc, getDocs, getDocsFromServer, setDoc, collection, Timestamp, terminate } from 'firebase/firestore';
++import { doc, getDoc, getDocs, getDocsFromServer, setDoc, collection, Timestamp, serverTimestamp, terminate } from 'firebase/firestore';
+ import { getBytes, ref } from 'firebase/storage';
+ import { createSeekClient } from '../client/seek.mjs';
+ 
+@@ -124,3 +124,21 @@
+   assert.equal(response.status,401);
+   assert.equal((await response.json()).error.status,'UNAUTHENTICATED');
+ });
++
++test('valid facility reports are accepted and other students cannot read or forge reports',async()=>{
++  const issue={ownerId:uid,facilityId:'library',category:'Maintenance',message:'Broken desk in the reading room',status:'new',createdAt:serverTimestamp()};
++  const report=doc(a.db,'reports/maintenance-test');
++  await setDoc(report,issue);
++  await assert.rejects(getDoc(doc(b.db,report.path)),{code:'permission-denied'});
++  for(const [id, change] of [['short',{message:'short'}],['spaces',{message:'           '}],['spoof',{ownerId:'other'}],['not-found',{facilityId:'missing'}]]) {
++    await assert.rejects(setDoc(doc(a.db,'reports/'+id),{...issue,...change}),{code:'permission-denied'});
++  }
++});
++test('device opt-in can be disabled only by its owner and tokens cannot be listed by students',async()=>{
++  const token='ExpoPushToken[local-test]';
++  const ref=doc(a.db,'pushTokens',token);
++  await setDoc(ref,{token,ownerId:uid,enabled:true,language:'en',updatedAt:serverTimestamp()});
++  await setDoc(ref,{enabled:false,updatedAt:serverTimestamp()},{merge:true});
++  await assert.rejects(setDoc(doc(b.db,ref.path),{enabled:true,updatedAt:serverTimestamp()},{merge:true}),{code:'permission-denied'});
++  await assert.rejects(getDocs(collection(b.db,'pushTokens')),{code:'permission-denied'});
++});
+diff --git a/scripts/run-local.mjs b/scripts/run-local.mjs
+--- a/scripts/run-local.mjs
++++ b/scripts/run-local.mjs
+@@ -6,7 +6,7 @@
+ const backend = await startLocalCallable();
+ try {
+   await import('../backend/scripts/seed.mjs');
+-  console.log('Seek app: http://localhost:8081   |   Firebase data: http://127.0.0.1:4000');
++  console.log('Maya’s facilities: http://localhost:8081/facilities   |   Home: http://localhost:8081   |   Firebase data: http://127.0.0.1:4000');
+   const appDir = fileURLToPath(new URL('../seek/', import.meta.url));
+   const expo = spawn(process.execPath, ['node_modules/expo/bin/cli', 'start', '--web', '--localhost', '--port', '8081'], {
+     cwd: appDir,
+diff --git a/seek/.env.example b/seek/.env.example
+--- a/seek/.env.example
++++ b/seek/.env.example
+@@ -12,3 +12,17 @@
+ 
+ # Optional for custom Android builds using the native Google map
+ GOOGLE_MAPS_ANDROID_KEY=
++
++# Optional online campus installation. The root launcher always uses the local emulator.
++# Copy to seek/.env.local only for your own online build.
++EXPO_PUBLIC_DATA_MODE=demo
++EXPO_PUBLIC_FIREBASE_API_KEY=
++EXPO_PUBLIC_FIREBASE_PROJECT_ID=
++EXPO_PUBLIC_FIREBASE_APP_ID=
++EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN=
++EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET=
++EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=
++EXPO_PUBLIC_EAS_PROJECT_ID=
++GOOGLE_SERVICES_JSON=
++EXPO_PUBLIC_GOOGLE_MAPS_EMBED_KEY=
++GOOGLE_MAPS_IOS_KEY=
+diff --git a/seek/app.config.ts b/seek/app.config.ts
+--- a/seek/app.config.ts
++++ b/seek/app.config.ts
+@@ -17,6 +17,7 @@
+   ios: { supportsTablet: true, bundleIdentifier: bundleId },
+   android: {
+     package: bundleId,
++    googleServicesFile: process.env.GOOGLE_SERVICES_JSON,
+     adaptiveIcon: {
+       backgroundColor: '#E6F4FE',
+       foregroundImage: './assets/images/android-icon-foreground.png',
+@@ -26,12 +27,13 @@
+     predictiveBackGestureEnabled: false,
+   },
+   web: { bundler: 'metro', output: 'single', favicon: './assets/images/favicon.png' },
+-  extra: { androidMapsConfigured: Boolean(process.env.GOOGLE_MAPS_ANDROID_KEY) },
++  extra: { eas: { projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID }, androidMapsConfigured: Boolean(process.env.GOOGLE_MAPS_ANDROID_KEY), iosMapsConfigured: Boolean(process.env.GOOGLE_MAPS_IOS_KEY) },
+   plugins: [
+-    ['react-native-maps', { androidGoogleMapsApiKey: process.env.GOOGLE_MAPS_ANDROID_KEY }],
++    ['react-native-maps', { androidGoogleMapsApiKey: process.env.GOOGLE_MAPS_ANDROID_KEY, iosGoogleMapsApiKey: process.env.GOOGLE_MAPS_IOS_KEY }],
+     ['expo-location', { locationWhenInUsePermission: 'Allow Seek to find your starting point for walking directions.' }],
+     ['expo-camera', { cameraPermission: 'Allow Seek to scan a campus starting point.', microphonePermission: false, recordAudioAndroid: false }],
+     'expo-router',
++    'expo-notifications',
+     ['expo-image-picker', {
+       photosPermission: 'Allow Seek to choose your profile photo.',
+       cameraPermission: 'Allow Seek to scan a campus sign or take your profile photo.',
+diff --git a/seek/package-lock.json b/seek/package-lock.json
+--- a/seek/package-lock.json
++++ b/seek/package-lock.json
+@@ -14,10 +14,12 @@
+         "expo": "^58.0.19",
+         "expo-camera": "~58.0.12",
+         "expo-constants": "~58.0.13",
++        "expo-dev-client": "~58.0.15",
+         "expo-font": "~58.0.10",
+         "expo-image-picker": "~58.0.10",
+         "expo-linking": "~58.0.14",
+         "expo-location": "~58.0.19",
++        "expo-notifications": "~58.1.6",
+         "expo-router": "~58.0.26",
+         "expo-splash-screen": "~58.0.11",
+         "expo-status-bar": "~58.0.4",
+@@ -1685,9 +1687,9 @@
+       }
+     },
+     "node_modules/@expo/schema-utils": {
+-      "version": "58.0.2",
+-      "resolved": "https://registry.npmjs.org/@expo/schema-utils/-/schema-utils-58.0.2.tgz",
+-      "integrity": "sha512-w28y8SG+5ZTdDdmH2ZnCQk9wHVwGzI9NqX5V4urJUFEnxbm7I129fJRkb8RIAJmMA1WKU5h3ONmranV473uaXQ==",
++      "version": "58.0.3",
++      "resolved": "https://registry.npmjs.org/@expo/schema-utils/-/schema-utils-58.0.3.tgz",
++      "integrity": "sha512-DwoMEpT3H+r1lU+YUEP10UcUW7sDKmfvgE7oA+zQeuGyi0XxDSDgRZUUZ5nOGp+lymmTicoIUKkoN7rByuI04g==",
+       "license": "MIT"
+     },
+     "node_modules/@expo/sdk-runtime-versions": {
+@@ -3452,6 +3454,18 @@
+         "typescript": {
+           "optional": true
+         }
++      }
++    },
++    "node_modules/abort-controller": {
++      "version": "3.0.0",
++      "resolved": "https://registry.npmjs.org/abort-controller/-/abort-controller-3.0.0.tgz",
++      "integrity": "sha512-h8lQ8tacZYnR3vNQTgibj+tODHI5/+l06Au2Pcriv/Gmet0eaj4TwWH41sO9wnHDiQsEj19q0drzdWdeAHtweg==",
++      "license": "MIT",
++      "dependencies": {
++        "event-target-shim": "^5.0.0"
++      },
++      "engines": {
++        "node": ">=6.5"
+       }
+     },
+     "node_modules/accepts": {
+@@ -3751,6 +3765,12 @@
+         }
+       }
+     },
++    "node_modules/badgin": {
++      "version": "1.2.3",
++      "resolved": "https://registry.npmjs.org/badgin/-/badgin-1.2.3.tgz",
++      "integrity": "sha512-NQGA7LcfCpSzIbGRbkgjgdWkjy7HI+Th5VLxTJfW5EeaAf3fnS+xWQaQOCYiny+q6QSvxqoSO04vCx+4u++EJw==",
++      "license": "MIT"
++    },
+     "node_modules/balanced-match": {
+       "version": "4.0.4",
+       "resolved": "https://registry.npmjs.org/balanced-match/-/balanced-match-4.0.4.tgz",
+@@ -4627,6 +4647,15 @@
+       "license": "MIT",
+       "engines": {
+         "node": ">= 0.6"
++      }
++    },
++    "node_modules/event-target-shim": {
++      "version": "5.0.1",
++      "resolved": "https://registry.npmjs.org/event-target-shim/-/event-target-shim-5.0.1.tgz",
++      "integrity": "sha512-i/2XbnSz/uxRCU6+NdVJgKWDTM427+MqYbkQzD321DuCQJUqOuJKIA0IM2+W2xtYHdKOmZ4dR6fExsd4SXL+WQ==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=6"
+       }
+     },
+     "node_modules/expo": {
+@@ -4697,6 +4726,15 @@
+         }
+       }
+     },
++    "node_modules/expo-application": {
++      "version": "58.1.2",
++      "resolved": "https://registry.npmjs.org/expo-application/-/expo-application-58.1.2.tgz",
++      "integrity": "sha512-WYFdNHGaxe/j69oYREhK0cKsKYszuIuz399WXYCP+M1grfO+FCWB/RbuMgaXJsLWlzqhNjA/zLgfJ+33FwrQvw==",
++      "license": "MIT",
++      "peerDependencies": {
++        "expo": "*"
++      }
++    },
+     "node_modules/expo-asset": {
+       "version": "58.0.18",
+       "resolved": "https://registry.npmjs.org/expo-asset/-/expo-asset-58.0.18.tgz",
+@@ -4733,17 +4771,83 @@
+       }
+     },
+     "node_modules/expo-constants": {
+-      "version": "58.0.13",
+-      "resolved": "https://registry.npmjs.org/expo-constants/-/expo-constants-58.0.13.tgz",
+-      "integrity": "sha512-zUj1rcnYg0O2wKF9L32ToEtFujc5OkslZJ4lWeg+fEwoPMLVwldn6kdEkX8zx31KgSwF94Ey1mIFdFX8Brp73Q==",
+-      "license": "MIT",
+-      "dependencies": {
+-        "@expo/env": "~2.5.3",
+-        "@expo/require-utils": "^58.0.4"
++      "version": "58.0.16",
++      "resolved": "https://registry.npmjs.org/expo-constants/-/expo-constants-58.0.16.tgz",
++      "integrity": "sha512-sVETnE1ktBMclc2Ve3qNrHhOCCio75a9JdghnJYGbqblmKfrrfE+lO9K4g9kNtmslIBLTK9Dyty6PbubkXs3Yw==",
++      "license": "MIT",
++      "dependencies": {
++        "@expo/env": "~2.6.0",
++        "@expo/require-utils": "^58.0.6"
+       },
+       "peerDependencies": {
+         "expo": "*",
+         "react-native": "*"
++      }
++    },
++    "node_modules/expo-constants/node_modules/@expo/env": {
++      "version": "2.6.0",
++      "resolved": "https://registry.npmjs.org/@expo/env/-/env-2.6.0.tgz",
++      "integrity": "sha512-pSNESQU0IGhLs/A3QlNPoh/acb1vWU7N721OjaIm3JT8yzgZymIM/m4x2y73YwpEtqgwWsCl6+japtq2PtXIPw==",
++      "license": "MIT",
++      "dependencies": {
++        "chalk": "^4.0.0",
++        "debug": "^4.3.4"
++      },
++      "engines": {
++        "node": ">=20.12.0"
++      }
++    },
++    "node_modules/expo-dev-client": {
++      "version": "58.0.22",
++      "resolved": "https://registry.npmjs.org/expo-dev-client/-/expo-dev-client-58.0.22.tgz",
++      "integrity": "sha512-/3UVlKO9AvrG6ZiLie4UVAG6EvUlC3BwFwPPJbRSVdGjO1RMrPd7htKlA8jGW0D//94SnNGMDw3zwn1oAdgOUg==",
++      "license": "MIT",
++      "dependencies": {
++        "expo-dev-launcher": "~58.1.0",
++        "expo-dev-menu": "~58.0.13",
++        "expo-dev-menu-interface": "~58.0.2",
++        "expo-manifests": "~58.0.1",
++        "expo-updates-interface": "~58.0.1"
++      },
++      "peerDependencies": {
++        "expo": "*"
++      }
++    },
++    "node_modules/expo-dev-launcher": {
++      "version": "58.1.0",
++      "resolved": "https://registry.npmjs.org/expo-dev-launcher/-/expo-dev-launcher-58.1.0.tgz",
++      "integrity": "sha512-mM6u9Hs8VL9p6xLR87lYBWmqLS3lRQOAl8uhRcYl3Pu+jC5l3/vJZD22+A5mRJgiDjImulXD36iZWrY+QVbj1w==",
++      "license": "MIT",
++      "dependencies": {
++        "@expo/schema-utils": "^58.0.3",
++        "expo-dev-menu": "~58.0.13",
++        "expo-manifests": "~58.0.1"
++      },
++      "peerDependencies": {
++        "expo": "*",
++        "react-native": "*"
++      }
++    },
++    "node_modules/expo-dev-menu": {
++      "version": "58.0.13",
++      "resolved": "https://registry.npmjs.org/expo-dev-menu/-/expo-dev-menu-58.0.13.tgz",
++      "integrity": "sha512-7p1wBpNV8g7hV7GGj8/sllwQi07jJDneZDKZuGpjNL8MIYn7FfjnZbiJIVtP8vZZfb7WHKJFykCbAQCHIM36DQ==",
++      "license": "MIT",
++      "dependencies": {
++        "expo-dev-menu-interface": "~58.0.2"
++      },
++      "peerDependencies": {
++        "expo": "*",
++        "react-native": "*"
++      }
++    },
++    "node_modules/expo-dev-menu-interface": {
++      "version": "58.0.2",
++      "resolved": "https://registry.npmjs.org/expo-dev-menu-interface/-/expo-dev-menu-interface-58.0.2.tgz",
++      "integrity": "sha512-9InDNbxNWz4cQN7dsvD2+GBd4IFfsnfkWJHMHxwpoa8U3crHxc6oeV5VV4Zgg8uC2IdNjWmhNqtgC2Vdnq/JVg==",
++      "license": "MIT",
++      "peerDependencies": {
++        "expo": "*"
+       }
+     },
+     "node_modules/expo-file-system": {
+@@ -4799,6 +4903,12 @@
+         "expo": "*"
+       }
+     },
++    "node_modules/expo-json-utils": {
++      "version": "58.0.1",
++      "resolved": "https://registry.npmjs.org/expo-json-utils/-/expo-json-utils-58.0.1.tgz",
++      "integrity": "sha512-jNHNElOUPz2/vW3CbDKRn6tTF6eE9wwVbh/Isnqp5c/CdTcONzFVR3YHN3WQ05PnkmieyEqVfeOusOd1X9FDtQ==",
++      "license": "MIT"
++    },
+     "node_modules/expo-keep-awake": {
+       "version": "58.0.3",
+       "resolved": "https://registry.npmjs.org/expo-keep-awake/-/expo-keep-awake-58.0.3.tgz",
+@@ -4842,6 +4952,18 @@
+         "expo-task-manager": {
+           "optional": true
+         }
++      }
++    },
++    "node_modules/expo-manifests": {
++      "version": "58.0.1",
++      "resolved": "https://registry.npmjs.org/expo-manifests/-/expo-manifests-58.0.1.tgz",
++      "integrity": "sha512-fVeJJ71Fj8FJgcAUggn6QIsm7CTxsXFgekLl4pEPHgON6fmcxog63FGO0sisQ3F6yUWFR4nn8iJmgBp1Exs7ew==",
++      "license": "MIT",
++      "dependencies": {
++        "expo-json-utils": "~58.0.1"
++      },
++      "peerDependencies": {
++        "expo": "*"
+       }
+     },
+     "node_modules/expo-modules-autolinking": {
+@@ -4916,6 +5038,24 @@
+         "@expo/modules-macros-linux-x64": "0.22.0",
+         "@expo/modules-macros-win32-arm64": "0.22.0",
+         "@expo/modules-macros-win32-x64": "0.22.0"
++      }
++    },
++    "node_modules/expo-notifications": {
++      "version": "58.1.10",
++      "resolved": "https://registry.npmjs.org/expo-notifications/-/expo-notifications-58.1.10.tgz",
++      "integrity": "sha512-yhuNo16PrN4XYp5xgHWvClbh+Gri5vHvWE2KC05VW8BOKEaOCOcooK/5I7IouNszZ/0d5pylrj/dzHcDrSb9xA==",
++      "license": "MIT",
++      "dependencies": {
++        "@expo/image-utils": "^0.12.7",
++        "abort-controller": "^3.0.0",
++        "badgin": "^1.1.5",
++        "expo-application": "~58.1.2",
++        "expo-constants": "~58.0.16"
++      },
++      "peerDependencies": {
++        "expo": "*",
++        "react": "*",
++        "react-native": "*"
+       }
+     },
+     "node_modules/expo-router": {
+@@ -5042,6 +5182,15 @@
+         "expo-font": "*",
+         "react": "*",
+         "react-native": "*"
++      }
++    },
++    "node_modules/expo-updates-interface": {
++      "version": "58.0.1",
++      "resolved": "https://registry.npmjs.org/expo-updates-interface/-/expo-updates-interface-58.0.1.tgz",
++      "integrity": "sha512-OF+3BtMXtUsXWDfpHVNus9yHpx7WjMwjxDfeeN9LQBYSq/UtYmNNHBSfzChYTuqljWFSOAHRfsDykV9EB73Wlg==",
++      "license": "MIT",
++      "peerDependencies": {
++        "expo": "*"
+       }
+     },
+     "node_modules/expo-web-browser": {
+diff --git a/seek/package.json b/seek/package.json
+--- a/seek/package.json
++++ b/seek/package.json
+@@ -9,10 +9,12 @@
+     "expo": "^58.0.19",
+     "expo-camera": "~58.0.12",
+     "expo-constants": "~58.0.13",
++    "expo-dev-client": "~58.0.15",
+     "expo-font": "~58.0.10",
+     "expo-image-picker": "~58.0.10",
+     "expo-linking": "~58.0.14",
+     "expo-location": "~58.0.19",
++    "expo-notifications": "~58.1.6",
+     "expo-router": "~58.0.26",
+     "expo-splash-screen": "~58.0.11",
+     "expo-status-bar": "~58.0.4",
+diff --git a/seek/src/app/_layout.tsx b/seek/src/app/_layout.tsx
+--- a/seek/src/app/_layout.tsx
++++ b/seek/src/app/_layout.tsx
+@@ -11,6 +11,7 @@
+ import { StatusBar } from 'expo-status-bar';
+ import { useEffect } from 'react';
+ 
++import { FacilitiesProvider } from '@/features/facilities/providers/FacilitiesProvider';
+ import { LocationsProvider } from '@/features/campus';
+ import { PersonalHubProvider } from '@/features/personal-hub';
+ import { ScheduleProvider } from '@/features/schedule';
+@@ -37,6 +38,7 @@
+     <LocationsProvider>
+       <ScheduleProvider>
+         <PersonalHubProvider>
++          <FacilitiesProvider>
+           <StatusBar style="dark" />
+           <Stack screenOptions={{ contentStyle: { backgroundColor: colors.paper } }}>
+             <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+@@ -48,6 +50,7 @@
+             <Stack.Screen name="lecture/[id]" options={{ headerShown: false }} />
+             <Stack.Screen name="lecture/edit" options={{ headerShown: false, presentation: 'modal' }} />
+           </Stack>
++          </FacilitiesProvider>
+         </PersonalHubProvider>
+       </ScheduleProvider>
+     </LocationsProvider>
+diff --git a/seek/src/features/campus/components/GoogleCampusMap.android.tsx b/seek/src/features/campus/components/GoogleCampusMap.android.tsx
+deleted file mode 100644
+--- a/seek/src/features/campus/components/GoogleCampusMap.android.tsx
++++ /dev/null
+@@ -1,21 +0,0 @@
+-import Constants, { ExecutionEnvironment } from 'expo-constants';
+-import { useState } from 'react';
+-import { Text, View } from 'react-native';
+-import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
+-import { AppButton } from '@/components/ui/AppButton';
+-
+-const campus = { latitude: 30.1187069, longitude: 31.6104406 };
+-
+-export function GoogleCampusMap() {
+-  const [open, setOpen] = useState(false);
+-  const configured = Constants.executionEnvironment === ExecutionEnvironment.StoreClient ||
+-    Constants.expoConfig?.extra?.androidMapsConfigured === true;
+-  return <View className="gap-2 px-5">
+-    <AppButton label={open ? 'Close Google map' : 'View campus on Google Maps'} variant="secondary"
+-      icon="map-outline" onPress={() => setOpen(value => !value)} />
+-    {open && (configured ? <MapView provider={PROVIDER_GOOGLE} style={{ height: 160 }}
+-      initialRegion={{ ...campus, latitudeDelta: 0.012, longitudeDelta: 0.012 }}>
+-      <Marker coordinate={campus} title="British University in Egypt" />
+-    </MapView> : <Text className="font-body text-sm text-slate">Google map tiles need a configured Android build. The illustrated campus map is available below.</Text>)}
+-  </View>;
+-}
+diff --git a/seek/src/features/campus/components/GoogleCampusMap.native.tsx b/seek/src/features/campus/components/GoogleCampusMap.native.tsx
+new file mode 100644
+--- /dev/null
++++ b/seek/src/features/campus/components/GoogleCampusMap.native.tsx
+@@ -0,0 +1,42 @@
++import Constants, { ExecutionEnvironment } from 'expo-constants';
++import { useState } from 'react';
++import { Platform, Text, View } from 'react-native';
++import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
++import { AppButton } from '@/components/ui/AppButton';
++
++const campus = { latitude: 30.1187069, longitude: 31.6104406 };
++
++export function GoogleCampusMap() {
++  const [open, setOpen] = useState(false);
++  const settings = Constants.expoConfig?.extra;
++  const configured =
++    Platform.OS === 'android'
++      ? settings?.androidMapsConfigured === true ||
++        Constants.executionEnvironment === ExecutionEnvironment.StoreClient
++      : settings?.iosMapsConfigured === true &&
++        Constants.executionEnvironment !== ExecutionEnvironment.StoreClient;
++  return (
++    <View className="gap-2 px-5">
++      <AppButton
++        label={open ? 'Close Google map' : 'View campus on Google Maps'}
++        variant="secondary"
++        icon="map-outline"
++        onPress={() => setOpen((value) => !value)}
++      />
++      {open &&
++        (configured ? (
++          <MapView
++            provider={PROVIDER_GOOGLE}
++            style={{ height: 160 }}
++            initialRegion={{ ...campus, latitudeDelta: 0.012, longitudeDelta: 0.012 }}
++          >
++            <Marker coordinate={campus} title="British University in Egypt" />
++          </MapView>
++        ) : (
++          <Text className="font-body text-sm text-slate">
++            Google map tiles need a development build configured for this phone.
++          </Text>
++        ))}
++    </View>
++  );
++}
+diff --git a/seek/src/features/campus/components/GoogleCampusMap.tsx b/seek/src/features/campus/components/GoogleCampusMap.tsx
+--- a/seek/src/features/campus/components/GoogleCampusMap.tsx
++++ b/seek/src/features/campus/components/GoogleCampusMap.tsx
+@@ -1,2 +1,2 @@
+-// Android provides the native Maps SDK view. Other targets use the illustrated map.
++// Native and web builds resolve their platform-specific map component.
+ export function GoogleCampusMap() { return null; }
+diff --git a/seek/src/features/campus/components/GoogleCampusMap.web.tsx b/seek/src/features/campus/components/GoogleCampusMap.web.tsx
+new file mode 100644
+--- /dev/null
++++ b/seek/src/features/campus/components/GoogleCampusMap.web.tsx
+@@ -0,0 +1,26 @@
++import { useState } from 'react';
++import { View } from 'react-native';
++import { AppButton } from '@/components/ui/AppButton';
++const key = process.env.EXPO_PUBLIC_GOOGLE_MAPS_EMBED_KEY;
++export function GoogleCampusMap() {
++  const [open, setOpen] = useState(false);
++  if (!key) return null;
++  const query = new URLSearchParams({ key, q: 'The British University in Egypt, El Sherouk, Cairo' });
++  return (
++    <View className="gap-2">
++      <AppButton
++        variant="secondary"
++        label={open ? 'Close Google map' : 'View campus on Google Maps'}
++        onPress={() => setOpen(!open)}
++      />
++      {open && (
++        <iframe
++          title="British University in Egypt campus map"
++          referrerPolicy="strict-origin-when-cross-origin"
++          src={'https://www.google.com/maps/embed/v1/place?' + query}
++          style={{ width: '100%', height: 250, border: 0 }}
++        />
++      )}
++    </View>
++  );
++}
+diff --git a/seek/src/features/campus/services/localFacilities.ts b/seek/src/features/campus/services/localFacilities.ts
+--- a/seek/src/features/campus/services/localFacilities.ts
++++ b/seek/src/features/campus/services/localFacilities.ts
+@@ -1,35 +1,18 @@
+-import { initializeApp } from 'firebase/app';
+-import { connectAuthEmulator, initializeAuth, inMemoryPersistence, signInAnonymously } from 'firebase/auth';
+-import { collection, connectFirestoreEmulator, getFirestore, onSnapshot, query, where } from 'firebase/firestore';
+-
++import { collection, onSnapshot, query, where } from 'firebase/firestore';
++import { db } from '@/services/firebase/firebase';
++import { ensureUser } from '@/services/firebase/auth';
++export { emulatorHost } from '@/services/firebase/firebase';
+ export type FacilityHours = { id: string; name: string; hours: string };
+-export const emulatorHost = process.env.EXPO_PUBLIC_SEEK_EMULATOR_HOST;
+-
+-function createLocalSession() {
+-  if (!emulatorHost) throw new Error('Start the local backend first.');
+-  const app = initializeApp({
+-    apiKey: 'local-demo-only', projectId: 'demo-seek', appId: '1:123:web:demo',
+-  }, 'seek-campus-demo');
+-  const auth = initializeAuth(app, { persistence: inMemoryPersistence });
+-  connectAuthEmulator(auth, 'http://' + emulatorHost + ':9099', { disableWarnings: true });
+-  const db = getFirestore(app);
+-  connectFirestoreEmulator(db, emulatorHost, 8080);
+-  return { auth, db };
+-}
+-
+-let session: ReturnType<typeof createLocalSession> | undefined;
+-let signIn: Promise<unknown> | undefined;
+-
+ export function watchFacilityHours(
+   locationIds: string[], onData: (rows: FacilityHours[]) => void, onError: () => void,
+ ) {
+-  const { auth, db } = session ??= createLocalSession();
++  if (!db) { onError(); return () => {}; }
++  const store = db;
+   let active = true;
+   let unsubscribe: (() => void) | undefined;
+-  signIn ??= signInAnonymously(auth).catch(error => { signIn = undefined; throw error; });
+-  void signIn.then(() => {
++  void ensureUser().then(() => {
+     if (!active) return;
+-    const filter = query(collection(db, 'facilities'), where('locationId', 'in', locationIds));
++    const filter = query(collection(store, 'facilities'), where('locationId', 'in', locationIds));
+     unsubscribe = onSnapshot(filter, snapshot => {
+       const rows = snapshot.docs.map(doc => ({ id: doc.id, name: String(doc.get('name')), hours: String(doc.get('hours')) }));
+       onData(rows.sort((a, b) => a.name.localeCompare(b.name)));
+diff --git a/seek/src/features/facilities/components/AlertSettings.tsx b/seek/src/features/facilities/components/AlertSettings.tsx
+new file mode 100644
+--- /dev/null
++++ b/seek/src/features/facilities/components/AlertSettings.tsx
+@@ -0,0 +1,118 @@
++import AsyncStorage from '@react-native-async-storage/async-storage';
++import { useEffect, useRef, useState } from 'react';
++import { Text, View } from 'react-native';
++import { AppButton } from '@/components/ui/AppButton';
++import { cacheNamespace } from '@/services/firebase/firebase';
++import { disablePush, enablePush, pushAvailability, updatePushLanguage } from '../services/push';
++const key = cacheNamespace + '.device.pushToken';
++export function AlertSettings({ language }: { language: 'en' | 'ar' }) {
++  const [token, setToken] = useState(''),
++    [busy, setBusy] = useState(false),
++    [ready, setReady] = useState(false),
++    [error, setError] = useState('');
++  const lock = useRef(false);
++  const unavailable = pushAvailability();
++  useEffect(() => {
++    let active = true;
++    void AsyncStorage.getItem(key)
++      .then((value) => {
++        if (active) {
++          setToken(value || '');
++          setReady(true);
++        }
++      })
++      .catch(() => {
++        if (active) setError('Could not read notification settings.');
++      });
++    return () => {
++      active = false;
++    };
++  }, []);
++  const languageWrites = useRef(Promise.resolve());
++  useEffect(() => {
++    if (!ready || !token || unavailable) return;
++    let active = true;
++    languageWrites.current = languageWrites.current
++      .then(async () => {
++        if (active) await updatePushLanguage(token, language);
++      })
++      .catch(() => {
++        if (active)
++          setError(language === 'ar' ? 'تعذّر تحديث لغة التنبيهات.' : 'Could not update the alert language.');
++      });
++    return () => {
++      active = false;
++    };
++  }, [token, ready, language, unavailable]);
++  async function toggle() {
++    if (lock.current) return;
++    lock.current = true;
++    setBusy(true);
++    setError('');
++    try {
++      if (token) {
++        await disablePush(token);
++        await AsyncStorage.removeItem(key);
++        setToken('');
++      } else {
++        const next = await enablePush(language);
++        try {
++          await AsyncStorage.setItem(key, next);
++        } catch (e) {
++          await disablePush(next);
++          throw e;
++        }
++        setToken(next);
++      }
++    } catch (e) {
++      setError(
++        e instanceof Error && e.message.includes('Notifications are disabled')
++          ? e.message
++          : 'Could not update alerts. Check permissions and connectivity, then retry.'
++      );
++    } finally {
++      lock.current = false;
++      setBusy(false);
++    }
++  }
++  return (
++    <View className="gap-2">
++      {unavailable ? (
++        <Text className="font-body text-sm text-slate">
++          {language === 'ar'
++            ? {
++                'Open the phone app to enable push notifications.':
++                  'افتح تطبيق الهاتف لتفعيل تنبيهات الإعلانات.',
++                'Connect Firebase before enabling announcement notifications.':
++                  'اتصل بقاعدة بيانات الجامعة لتفعيل التنبيهات.',
++                'Real push notifications need a development build. See START_HERE.md.':
++                  'تحتاج التنبيهات إلى نسخة تطوير مثبتة على الهاتف.',
++                'Add your Expo project ID before enabling notifications.':
++                  'أضف معرّف مشروع Expo لتفعيل التنبيهات.',
++              }[unavailable] || unavailable
++            : unavailable}
++        </Text>
++      ) : (
++        <AppButton
++          label={
++            language === 'ar'
++              ? busy
++                ? 'جارٍ الحفظ…'
++                : token
++                  ? 'إيقاف التنبيهات'
++                  : 'تفعيل التنبيهات'
++              : busy
++                ? 'Saving…'
++                : token
++                  ? 'Turn off announcement alerts'
++                  : 'Enable announcement alerts'
++          }
++          variant="secondary"
++          disabled={busy || !ready}
++          onPress={() => void toggle()}
++        />
++      )}
++      {!!error && <Text accessibilityLiveRegion="polite">{error}</Text>}
++    </View>
++  );
++}
+diff --git a/seek/src/features/facilities/components/ReportIssue.tsx b/seek/src/features/facilities/components/ReportIssue.tsx
+new file mode 100644
+--- /dev/null
++++ b/seek/src/features/facilities/components/ReportIssue.tsx
+@@ -0,0 +1,99 @@
++import { useRef, useState } from 'react';
++import { Text, View } from 'react-native';
++import { AppButton } from '@/components/ui/AppButton';
++import { Card } from '@/components/ui/Card';
++import { Chip } from '@/components/ui/Chip';
++import { Input } from '@/components/ui/Input';
++import { reportCategories, validateReport, type Issue } from '../logic';
++import { submitIssue } from '../services/catalog';
++import { useFacilities } from '../providers/FacilitiesProvider';
++
++export function ReportIssue({ facilityId }: { facilityId: string }) {
++  const { status } = useFacilities();
++  const [open, setOpen] = useState(false),
++    [busy, setBusy] = useState(false),
++    [message, setMessage] = useState('');
++  const [category, setCategory] = useState<Issue['category']>('Incorrect information'),
++    [feedback, setFeedback] = useState('');
++  const submitting = useRef(false);
++  async function submit() {
++    if (submitting.current) return;
++    const issue = { facilityId, message, category };
++    const error = validateReport(issue);
++    if (error) {
++      setFeedback(error);
++      return;
++    }
++    submitting.current = true;
++    setBusy(true);
++    setFeedback('');
++    try {
++      await submitIssue(issue);
++      setMessage('');
++      setOpen(false);
++      setFeedback('Report received.');
++    } catch {
++      setFeedback('Report could not be sent. Check your connection and try again.');
++    } finally {
++      submitting.current = false;
++      setBusy(false);
++    }
++  }
++  return (
++    <Card className="gap-3">
++      {open ? (
++        <>
++          <Text className="font-heavy text-lg text-navy">Report a facility problem</Text>
++          <View className="flex-row flex-wrap gap-2">
++            {reportCategories.map((c) => (
++              <Chip key={c} label={c} selected={category === c} onPress={() => setCategory(c)} />
++            ))}
++          </View>
++          <Input
++            value={message}
++            onChangeText={setMessage}
++            accessibilityLabel="Problem description"
++            placeholder="Describe the problem (10–500 characters)"
++            multiline
++            maxLength={500}
++            editable={!busy}
++          />
++          <AppButton
++            label={busy ? 'Sending…' : 'Send report'}
++            disabled={busy}
++            onPress={() => void submit()}
++          />
++          <AppButton
++            label="Cancel report"
++            variant="ghost"
++            disabled={busy}
++            onPress={() => {
++              setOpen(false);
++              setFeedback('');
++            }}
++          />
++        </>
++      ) : (
++        <AppButton
++          label="Report a problem"
++          variant="secondary"
++          disabled={status !== 'live'}
++          onPress={() => {
++            setOpen(true);
++            setFeedback('');
++          }}
++        />
++      )}
++      {status !== 'live' && (
++        <Text className="font-body text-sm text-slate">
++          A live campus connection is needed to send a report.
++        </Text>
++      )}
++      {!!feedback && (
++        <Text accessibilityLiveRegion="polite" className="font-semibold text-sm text-navy">
++          {feedback}
++        </Text>
++      )}
++    </Card>
++  );
++}
+diff --git a/seek/src/features/facilities/components/SourceNote.tsx b/seek/src/features/facilities/components/SourceNote.tsx
+new file mode 100644
+--- /dev/null
++++ b/seek/src/features/facilities/components/SourceNote.tsx
+@@ -0,0 +1,44 @@
++import { Text, View } from 'react-native';
++import { AppButton } from '@/components/ui/AppButton';
++import { useFacilities } from '../providers/FacilitiesProvider';
++import { dataMode } from '@/services/firebase/firebase';
++export function SourceNote({ language = 'en' }: { language?: 'en' | 'ar' }) {
++  const { status, stamp, message, preferenceError, retry } = useFacilities();
++  const labels =
++    language === 'ar'
++      ? {
++          loading: 'جارٍ تحميل بيانات الجامعة…',
++          sample: 'بيانات تجريبية',
++          live: dataMode === 'emulator' ? 'بيانات تجريبية مباشرة · Firestore' : 'بيانات الجامعة المباشرة',
++          cache: 'نسخة محفوظة',
++          unavailable: 'بيانات الجامعة غير متاحة',
++        }
++      : {
++          loading: 'Loading campus information…',
++          sample: 'Sample campus information',
++          live: dataMode === 'emulator' ? 'Live local demo · Firestore' : 'Live campus data',
++          cache: 'Offline copy',
++          unavailable: 'Campus data unavailable',
++        };
++  return (
++    <View className="gap-2">
++      <Text accessibilityLiveRegion="polite" className="font-body text-xs text-slate">
++        {[
++          labels[status],
++          status === 'cache' && stamp ? new Date(stamp).toLocaleString() : null,
++          message,
++          preferenceError,
++        ]
++          .filter(Boolean)
++          .join(' · ')}
++      </Text>
++      {(status === 'cache' || status === 'unavailable' || !!preferenceError) && (
++        <AppButton
++          variant="secondary"
++          label={language === 'ar' ? 'إعادة تحميل البيانات' : 'Retry campus data'}
++          onPress={retry}
++        />
++      )}
++    </View>
++  );
++}
+diff --git a/seek/src/features/facilities/logic.ts b/seek/src/features/facilities/logic.ts
+new file mode 100644
+--- /dev/null
++++ b/seek/src/features/facilities/logic.ts
+@@ -0,0 +1,70 @@
++import type { Category, Facility, Notice } from './types';
++
++export const reportCategories = ['Incorrect information', 'Access issue', 'Maintenance', 'Other'] as const;
++export type Issue = { facilityId: string; category: (typeof reportCategories)[number]; message: string };
++export function validateReport(report: Issue) {
++  if (!report.facilityId) return 'Choose a facility.';
++  if (!reportCategories.includes(report.category)) return 'Choose a valid problem type.';
++  const length = report.message.trim().length;
++  if (length < 10 || length > 500) return 'Describe the problem in 10 to 500 characters.';
++  return null;
++}
++export function searchFacilities(rows: Facility[], category: Category, text: string) {
++  const words = text.trim().toLowerCase().split(/\s+/);
++  return rows.filter((f) => {
++    const target = [f.name, f.building, f.category, ...f.services].join(' ').toLowerCase();
++    return (category === 'All' || f.category === category) && words.every((word) => target.includes(word));
++  });
++}
++type Row = Record<string, unknown>;
++const object = (x: unknown): x is Row => !!x && typeof x === 'object';
++const hasText = (x: unknown): x is string => typeof x === 'string' && x.trim().length > 0;
++function translation(x: unknown) {
++  return object(x) && hasText(x.title) && hasText(x.body) ? { title: x.title, body: x.body } : undefined;
++}
++export function decodeFacility(id: string, raw: unknown): Facility {
++  if (
++    !object(raw) ||
++    ![raw.name, raw.building, raw.locationId, raw.description, raw.hours].every(hasText) ||
++    !['Library', 'Cafeteria', 'Clinic', 'Labs', 'Services'].includes(String(raw.category)) ||
++    !Array.isArray(raw.services) ||
++    !raw.services.every(hasText)
++  )
++    throw new Error('Invalid facility ' + id);
++  return {
++    id,
++    name: String(raw.name),
++    category: raw.category as Category,
++    building: String(raw.building),
++    locationId: String(raw.locationId),
++    description: String(raw.description),
++    hours: String(raw.hours),
++    services: raw.services,
++  };
++}
++export function decodeNotice(id: string, raw: unknown): Notice {
++  if (
++    !object(raw) ||
++    !hasText(raw.facilityId) ||
++    !['Hours', 'Maintenance', 'Closure'].includes(String(raw.type))
++  )
++    throw new Error('Invalid announcement ' + id);
++  const date =
++    object(raw.date) && typeof raw.date.toDate === 'function'
++      ? raw.date.toDate()
++      : new Date(String(raw.date));
++  const en = translation(raw.en);
++  if (!en || !(date instanceof Date) || !Number.isFinite(date.getTime()))
++    throw new Error('Invalid announcement ' + id);
++  return {
++    id,
++    facilityId: raw.facilityId,
++    type: raw.type as Notice['type'],
++    date: date.toISOString(),
++    en,
++    ar: translation(raw.ar) ?? en,
++  };
++}
++export function newestFirst(rows: Notice[]) {
++  return [...rows].sort((a, b) => Date.parse(b.date) - Date.parse(a.date) || a.id.localeCompare(b.id));
++}
+diff --git a/seek/src/features/facilities/providers/FacilitiesProvider.tsx b/seek/src/features/facilities/providers/FacilitiesProvider.tsx
+new file mode 100644
+--- /dev/null
++++ b/seek/src/features/facilities/providers/FacilitiesProvider.tsx
+@@ -0,0 +1,131 @@
++import AsyncStorage from '@react-native-async-storage/async-storage';
++import { createContext, useContext, useEffect, useRef, useState, type PropsWithChildren } from 'react';
++import { router } from 'expo-router';
++import { usePersonalHub } from '@/features/personal-hub';
++import { cacheNamespace } from '@/services/firebase/firebase';
++import { initial, watchCatalog, type State } from '../services/catalog';
++import { listenForPush } from '../services/push';
++type Prefs = { language: 'en' | 'ar'; read: string[]; favorites: Record<string, string> };
++const defaults: Prefs = { language: 'en', read: [], favorites: {} };
++type Value = State & {
++  prefs: Prefs;
++  ready: boolean;
++  preferenceError: string;
++  save: (edit: (p: Prefs) => Prefs) => Promise<void>;
++  retry: () => void;
++};
++const Context = createContext<Value | null>(null);
++export function useFacilities() {
++  const value = useContext(Context);
++  if (!value) throw new Error('FacilitiesProvider missing');
++  return value;
++}
++export function FacilitiesProvider({ children }: PropsWithChildren) {
++  const { profile, loading } = usePersonalHub();
++  const [state, setState] = useState(initial),
++    [attempt, setAttempt] = useState(0);
++  useEffect(() => {
++    setState(initial);
++    return watchCatalog(setState);
++  }, [attempt]);
++  useEffect(() => {
++    let live = true;
++    let stop: (() => void) | undefined;
++    void listenForPush(
++      (id) => {
++        if (live) router.push({ pathname: '/announcements', params: { noticeId: id } });
++      },
++      () => {}
++    )
++      .then((fn) => {
++        if (live) stop = fn;
++        else fn();
++      })
++      .catch(() => {});
++    return () => {
++      live = false;
++      stop?.();
++    };
++  }, []);
++  const key = cacheNamespace + '.reader.' + profile.studentId;
++  const [prefs, setPrefs] = useState(defaults),
++    [loaded, setLoaded] = useState(''),
++    [preferenceError, setError] = useState('');
++  const ref = useRef(defaults),
++    queue = useRef(Promise.resolve()),
++    current = useRef('');
++  useEffect(() => {
++    let live = true;
++    current.current = key;
++    setLoaded('');
++    setError('');
++    setPrefs(defaults);
++    ref.current = defaults;
++    if (!loading)
++      void queue.current
++        .then(() => AsyncStorage.getItem(key))
++        .then((raw) => {
++          if (!live) return;
++          let p = defaults;
++          if (raw) {
++            try {
++              const stored = JSON.parse(raw);
++              if (stored && typeof stored === 'object' && !Array.isArray(stored)) p = stored;
++            } catch {
++              setError('Saved preferences could not be decoded. You can save your choices again.');
++            }
++          }
++          const clean: Prefs = {
++            language: p.language === 'ar' ? 'ar' : 'en',
++            read: Array.isArray(p.read) ? p.read.filter((v: unknown) => typeof v === 'string') : [],
++            favorites:
++              p.favorites && typeof p.favorites === 'object'
++                ? (Object.fromEntries(
++                    Object.entries(p.favorites).filter(([, v]) => typeof v === 'string')
++                  ) as Record<string, string>)
++                : {},
++          };
++          ref.current = clean;
++          setPrefs(clean);
++          setLoaded(key);
++        })
++        .catch(() => {
++          if (live) setError('Saved preferences could not be read. Retry to load them.');
++        });
++    return () => {
++      live = false;
++      current.current = '';
++    };
++  }, [key, loading, attempt]);
++  async function save(edit: (p: Prefs) => Prefs) {
++    if (loaded !== key) return;
++    const task = queue.current.then(async () => {
++      if (current.current !== key) return;
++      const next = edit(ref.current);
++      await AsyncStorage.setItem(key, JSON.stringify(next));
++      if (current.current === key) {
++        ref.current = next;
++        setPrefs(next);
++        setError('');
++      }
++    });
++    queue.current = task.catch(() => {
++      if (current.current === key) setError('Change could not be saved. Please try again.');
++    });
++    return queue.current;
++  }
++  return (
++    <Context.Provider
++      value={{
++        ...state,
++        prefs: loaded === key ? prefs : defaults,
++        ready: loaded === key,
++        preferenceError,
++        save,
++        retry: () => setAttempt((i) => i + 1),
++      }}
++    >
++      {children}
++    </Context.Provider>
++  );
++}
+diff --git a/seek/src/features/facilities/screens/AnnouncementsScreen.tsx b/seek/src/features/facilities/screens/AnnouncementsScreen.tsx
+--- a/seek/src/features/facilities/screens/AnnouncementsScreen.tsx
++++ b/seek/src/features/facilities/screens/AnnouncementsScreen.tsx
+@@ -1,27 +1,161 @@
+ import { router, useLocalSearchParams } from 'expo-router';
+-import { useState } from 'react';
++import { useEffect, useState } from 'react';
+ import { ScrollView, Text, View } from 'react-native';
+ import { useSafeAreaInsets } from 'react-native-safe-area-context';
+ import { AppButton } from '@/components/ui/AppButton';
+ import { Card } from '@/components/ui/Card';
+ import { Chip } from '@/components/ui/Chip';
+-import { announcements, facilities } from '../data/samples';
+-
++import { useFacilities } from '../providers/FacilitiesProvider';
++import { AlertSettings } from '../components/AlertSettings';
++import { SourceNote } from '../components/SourceNote';
++const labels = { All: 'الكل', Closure: 'إغلاق', Maintenance: 'صيانة', Hours: 'المواعيد' };
++type Filter = keyof typeof labels;
+ export default function AnnouncementsScreen() {
+-  const params = useLocalSearchParams<{ facilityId?: string }>();
++  const { facilityId, noticeId } = useLocalSearchParams<{ facilityId?: string; noticeId?: string }>();
+   const insets = useSafeAreaInsets();
+-  const [language, setLanguage] = useState<'en' | 'ar'>('en');
+-  const [type, setType] = useState('All');
+-  const [onlyFacility, setOnlyFacility] = useState(Boolean(params.facilityId));
+-  const notices = announcements.filter(a => (!onlyFacility || a.facilityId === params.facilityId) && (type === 'All' || a.type === type));
+-  return <ScrollView className="flex-1 bg-paper" contentContainerStyle={{ paddingTop: insets.top + 8, paddingHorizontal: 20, paddingBottom: 40 }}>
+-    <AppButton label="Back to facilities" variant="ghost" icon="arrow-back" onPress={() => router.replace('/facilities')} />
+-    <Text className="mt-4 font-heavy text-3xl text-navy">{language === 'en' ? 'Announcements' : 'الإعلانات'}</Text>
+-    <Text className="mt-2 mb-4 font-body text-slate">Sample notices · Bundled English / Arabic text</Text>
+-    <View className="mb-4 flex-row gap-2"><Chip label="English" selected={language === 'en'} onPress={() => setLanguage('en')} /><Chip label="العربية" selected={language === 'ar'} onPress={() => setLanguage('ar')} /></View>
+-    <ScrollView horizontal className="mb-5" contentContainerStyle={{ gap: 8 }}>{['All', 'Closure', 'Maintenance', 'Hours'].map(t => <Chip key={t} label={t} selected={type === t} onPress={() => setType(t)} />)}</ScrollView>
+-    {onlyFacility && <View className="mb-4"><AppButton label="Show all facilities" variant="secondary" onPress={() => setOnlyFacility(false)} /></View>}
+-    <View className="gap-4">{notices.map(a => <Card key={a.id} className="gap-3"><Text className="font-semibold text-xs text-slate">{a.type.toUpperCase()} · {a.date}</Text><Text className="font-heavy text-xl text-navy" style={{ textAlign: language === 'ar' ? 'right' : 'left' }}>{a[language].title}</Text><Text className="font-body text-base text-slate" style={{ textAlign: language === 'ar' ? 'right' : 'left', writingDirection: language === 'ar' ? 'rtl' : 'ltr' }}>{a[language].body}</Text><AppButton label={facilities.find(f => f.id === a.facilityId)?.name ?? 'View facility'} variant="secondary" onPress={() => router.push({ pathname: '/facility/[id]', params: { id: a.facilityId } })} /></Card>)}</View>
+-    {!notices.length && <Card className="gap-2"><Text className="font-heavy text-lg text-navy">No announcements</Text><Text className="font-body text-slate">There are no sample notices matching this filter.</Text><AppButton label="Reset filters" onPress={() => { setType('All'); setOnlyFacility(false); }} /></Card>}
+-  </ScrollView>;
++  const {
++    data: { announcements, facilities },
++    prefs,
++    save,
++    ready,
++    status,
++  } = useFacilities();
++  const [type, setType] = useState<Filter>('All'),
++    [onlyFacility, setOnlyFacility] = useState(!!facilityId);
++  const [unread, setUnread] = useState(false),
++    [opened, setOpened] = useState<string | undefined>(noticeId);
++  useEffect(() => {
++    setOnlyFacility(!!facilityId);
++    setOpened(noticeId);
++    setType('All');
++    setUnread(false);
++  }, [facilityId, noticeId]);
++  useEffect(() => {
++    if (ready && noticeId && announcements.some((n) => n.id === noticeId) && !prefs.read.includes(noticeId)) {
++      void save((p) => (p.read.includes(noticeId) ? p : { ...p, read: [...p.read, noticeId] }));
++    }
++  }, [ready, noticeId, announcements, prefs.read]);
++  const ar = prefs.language === 'ar',
++    direction = ar ? 'rtl' : 'ltr';
++  const notices = announcements.filter(
++    (n) =>
++      (!onlyFacility || n.facilityId === facilityId) &&
++      (type === 'All' || n.type === type) &&
++      (!unread || !prefs.read.includes(n.id))
++  );
++  const openNotice = (id: string) => {
++    setOpened(opened === id ? undefined : id);
++    void save((p) => (p.read.includes(id) ? p : { ...p, read: [...p.read, id] }));
++  };
++  // Put a tapped push notification first, even when newer announcements also exist.
++  const items = noticeId
++    ? [...notices.filter((n) => n.id === noticeId), ...notices.filter((n) => n.id !== noticeId)]
++    : notices;
++  return (
++    <ScrollView
++      className="flex-1 bg-paper"
++      contentContainerStyle={{
++        paddingTop: insets.top + 8,
++        paddingHorizontal: 20,
++        paddingBottom: 40,
++        direction,
++      }}
++    >
++      <AppButton
++        label={ar ? 'العودة إلى المرافق' : 'Back to facilities'}
++        variant="ghost"
++        icon={ar ? 'arrow-forward' : 'arrow-back'}
++        onPress={() => router.replace('/facilities')}
++      />
++      <Text className="mt-4 font-heavy text-3xl text-navy">{ar ? 'الإعلانات' : 'Announcements'}</Text>
++      <View className="my-3">
++        <SourceNote language={prefs.language} />
++      </View>
++      <View className="mb-4 flex-row gap-2">
++        {(['en', 'ar'] as const).map((lang) => (
++          <Chip
++            key={lang}
++            label={lang === 'en' ? 'English' : 'العربية'}
++            selected={prefs.language === lang}
++            onPress={() => void save((p) => ({ ...p, language: lang }))}
++          />
++        ))}
++      </View>
++      <ScrollView horizontal className="mb-4" contentContainerStyle={{ gap: 8 }}>
++        {(Object.keys(labels) as Filter[]).map((t) => (
++          <Chip key={t} label={ar ? labels[t] : t} selected={t === type} onPress={() => setType(t)} />
++        ))}
++        <Chip label={ar ? 'غير مقروء' : 'Unread'} selected={unread} onPress={() => setUnread(!unread)} />
++      </ScrollView>
++      {onlyFacility && (
++        <AppButton
++          label={ar ? 'عرض كل المرافق' : 'Show all facilities'}
++          variant="secondary"
++          onPress={() => setOnlyFacility(false)}
++        />
++      )}
++      <View className="mb-5">
++        <AlertSettings language={prefs.language} />
++      </View>
++      <View className="gap-4">
++        {items.map((n) => {
++          const facility = facilities.find((f) => f.id === n.facilityId);
++          const openedNow = opened === n.id,
++            read = prefs.read.includes(n.id);
++          return (
++            <Card key={n.id} className="gap-3">
++              <Text className="font-semibold text-xs text-slate">
++                {ar ? labels[n.type] : n.type.toUpperCase()} · {n.date.slice(0, 10)} ·{' '}
++                {read ? (ar ? 'مقروء' : 'Read') : ar ? 'غير مقروء' : 'Unread'}
++              </Text>
++              <Text className="font-heavy text-xl text-navy" style={{ textAlign: ar ? 'right' : 'left' }}>
++                {n[prefs.language].title}
++              </Text>
++              <Text
++                className="font-body text-base text-slate"
++                style={{ textAlign: ar ? 'right' : 'left', writingDirection: direction }}
++                numberOfLines={openedNow ? undefined : 2}
++              >
++                {n[prefs.language].body}
++              </Text>
++              <AppButton
++                disabled={!ready}
++                variant="ghost"
++                label={
++                  openedNow
++                    ? ar
++                      ? 'إغلاق التفاصيل'
++                      : 'Close notice details'
++                    : ar
++                      ? 'قراءة الإعلان'
++                      : 'Read notice'
++                }
++                onPress={() => openNotice(n.id)}
++              />
++              {facility && (
++                <AppButton
++                  label={facility.name}
++                  variant="secondary"
++                  onPress={() => router.push({ pathname: '/facility/[id]', params: { id: facility.id } })}
++                />
++              )}
++            </Card>
++          );
++        })}
++      </View>
++      {!items.length && status !== 'loading' && status !== 'unavailable' && (
++        <Card className="gap-2">
++          <Text className="font-heavy text-lg text-navy">{ar ? 'لا توجد إعلانات' : 'No announcements'}</Text>
++          <AppButton
++            label={ar ? 'إعادة ضبط الفلاتر' : 'Reset filters'}
++            onPress={() => {
++              setType('All');
++              setUnread(false);
++              setOnlyFacility(false);
++            }}
++          />
++        </Card>
++      )}
++    </ScrollView>
++  );
+ }
+diff --git a/seek/src/features/facilities/screens/FacilitiesScreen.tsx b/seek/src/features/facilities/screens/FacilitiesScreen.tsx
+--- a/seek/src/features/facilities/screens/FacilitiesScreen.tsx
++++ b/seek/src/features/facilities/screens/FacilitiesScreen.tsx
+@@ -6,22 +6,90 @@
+ import { Chip } from '@/components/ui/Chip';
+ import { Input } from '@/components/ui/Input';
+ import { AppButton } from '@/components/ui/AppButton';
+-import { categories, facilities } from '../data/samples';
++import { categories } from '../data/samples';
+ import type { Category } from '../types';
++
++import { useFacilities } from '../providers/FacilitiesProvider';
++import { searchFacilities } from '../logic';
++import { SourceNote } from '../components/SourceNote';
+ 
+ export default function FacilitiesScreen() {
+   const insets = useSafeAreaInsets();
+   const [category, setCategory] = useState<Category>('All');
+   const [query, setQuery] = useState('');
+-  const results = facilities.filter(f => (category === 'All' || f.category === category) && `${f.name} ${f.building} ${f.services.join(' ')}`.toLowerCase().includes(query.trim().toLowerCase()));
+-  return <ScrollView className="flex-1 bg-paper" contentContainerStyle={{ paddingTop: insets.top + 8, paddingHorizontal: 20, paddingBottom: 32 }}>
+-    <Text className="font-heavy text-3xl text-navy">Facilities</Text>
+-    <Text className="mt-1 mb-5 font-body text-base text-slate">Everything you need around campus.</Text>
+-    <Input value={query} onChangeText={setQuery} icon="search" placeholder="Search facilities or services" accessibilityLabel="Search facilities" />
+-    <ScrollView horizontal showsHorizontalScrollIndicator={false} className="my-4" contentContainerStyle={{ gap: 8 }}>{categories.map(c => <Chip key={c} label={c} selected={c === category} onPress={() => setCategory(c)} />)}</ScrollView>
+-    <Card className="mb-5 gap-3"><Text className="font-heavy text-lg text-navy">Campus updates</Text><Text className="font-body text-slate">Closures, maintenance and opening-hour changes.</Text><AppButton label="View announcements" icon="notifications-outline" onPress={() => router.push('/announcements')} /></Card>
+-    <Text className="mb-3 font-semibold text-sm text-slate">{results.length} facilities · Sample information</Text>
+-    <View className="gap-3">{results.map(f => <Card key={f.id} onPress={() => router.push({ pathname: '/facility/[id]', params: { id: f.id } })} accessibilityLabel={`View ${f.name}`} className="gap-2"><Text className="font-semibold text-xs text-slate">{f.category.toUpperCase()} · {f.building}</Text><Text className="font-heavy text-xl text-navy">{f.name}</Text><Text className="font-body text-slate">{f.description}</Text><Text className="font-semibold text-navy">View details →</Text></Card>)}</View>
+-    {!results.length && <Card className="gap-3"><Text className="font-heavy text-lg text-navy">No facilities found</Text><Text className="font-body text-slate">Try another category or search term.</Text><AppButton label="Clear filters" variant="secondary" onPress={() => { setQuery(''); setCategory('All'); }} /></Card>}
+-  </ScrollView>;
++  const {
++    data: { facilities },
++    status,
++  } = useFacilities();
++  const results = searchFacilities(facilities, category, query);
++  return (
++    <ScrollView
++      className="flex-1 bg-paper"
++      contentContainerStyle={{ paddingTop: insets.top + 8, paddingHorizontal: 20, paddingBottom: 32 }}
++    >
++      <Text className="font-heavy text-3xl text-navy">Facilities</Text>
++      <Text className="mt-1 mb-5 font-body text-base text-slate">Everything you need around campus.</Text>
++      <Input
++        value={query}
++        onChangeText={setQuery}
++        icon="search"
++        placeholder="Search facilities or services"
++        accessibilityLabel="Search facilities"
++      />
++      <ScrollView
++        horizontal
++        showsHorizontalScrollIndicator={false}
++        className="my-4"
++        contentContainerStyle={{ gap: 8 }}
++      >
++        {categories.map((c) => (
++          <Chip key={c} label={c} selected={c === category} onPress={() => setCategory(c)} />
++        ))}
++      </ScrollView>
++      <Card className="mb-5 gap-3">
++        <Text className="font-heavy text-lg text-navy">Campus updates</Text>
++        <Text className="font-body text-slate">Closures, maintenance and opening-hour changes.</Text>
++        <AppButton
++          label="View announcements"
++          icon="notifications-outline"
++          onPress={() => router.push('/announcements')}
++        />
++      </Card>
++      <SourceNote />
++      <Text className="my-3 font-semibold text-sm text-slate">
++        {results.length} {results.length === 1 ? 'facility' : 'facilities'}
++      </Text>
++      <View className="gap-3">
++        {results.map((f) => (
++          <Card
++            key={f.id}
++            onPress={() => router.push({ pathname: '/facility/[id]', params: { id: f.id } })}
++            accessibilityLabel={`View ${f.name}`}
++            className="gap-2"
++          >
++            <Text className="font-semibold text-xs text-slate">
++              {f.category.toUpperCase()} · {f.building}
++            </Text>
++            <Text className="font-heavy text-xl text-navy">{f.name}</Text>
++            <Text className="font-body text-slate">{f.description}</Text>
++            <Text className="font-semibold text-navy">View details →</Text>
++          </Card>
++        ))}
++      </View>
++      {!results.length && status !== 'loading' && status !== 'unavailable' && (
++        <Card className="gap-3">
++          <Text className="font-heavy text-lg text-navy">No facilities found</Text>
++          <Text className="font-body text-slate">Try another category or search term.</Text>
++          <AppButton
++            label="Clear filters"
++            variant="secondary"
++            onPress={() => {
++              setQuery('');
++              setCategory('All');
++            }}
++          />
++        </Card>
++      )}
++    </ScrollView>
++  );
+ }
+diff --git a/seek/src/features/facilities/screens/FacilityDetailsScreen.tsx b/seek/src/features/facilities/screens/FacilityDetailsScreen.tsx
+--- a/seek/src/features/facilities/screens/FacilityDetailsScreen.tsx
++++ b/seek/src/features/facilities/screens/FacilityDetailsScreen.tsx
+@@ -4,21 +4,101 @@
+ import { AppButton } from '@/components/ui/AppButton';
+ import { Card } from '@/components/ui/Card';
+ import { routes } from '@/navigation/types';
+-import { facilities, announcements } from '../data/samples';
++import { useFacilities } from '../providers/FacilitiesProvider';
++import { SourceNote } from '../components/SourceNote';
++import { ReportIssue } from '../components/ReportIssue';
++import { GoogleCampusMap } from '@/features/campus/components/GoogleCampusMap';
++import { LOCATIONS } from '@/features/campus/data/locations';
++import { floorLabel } from '@/features/campus/data/locations';
+ 
+ export default function FacilityDetailsScreen() {
+   const { id } = useLocalSearchParams<{ id: string }>();
+   const insets = useSafeAreaInsets();
+-  const facility = facilities.find(f => f.id === id);
+-  return <ScrollView className="flex-1 bg-paper" contentContainerStyle={{ paddingTop: insets.top + 8, padding: 20, gap: 18, paddingBottom: 40 }}>
+-    <AppButton label="Back to facilities" variant="ghost" icon="arrow-back" onPress={() => router.replace('/facilities')} />
+-    {!facility ? <Card className="gap-2"><Text className="font-heavy text-xl text-navy">Facility not found</Text><Text className="font-body text-slate">Return to the list and choose a facility.</Text></Card> : <>
+-      <View className="rounded-lg bg-navy p-6"><Text className="font-semibold text-sm text-gold">{facility.category.toUpperCase()}</Text><Text className="mt-3 font-heavy text-3xl text-white">{facility.name}</Text><Text className="mt-3 font-body text-base text-white">{facility.description}</Text></View>
+-      <Text className="font-body text-xs text-slate">Phase 1 sample · Verify hours with the university.</Text>
+-      <Card className="gap-3"><Text className="font-heavy text-lg text-navy">Location</Text><Text className="font-body text-base text-slate">{facility.building} · BUE campus</Text><AppButton label="Get directions" icon="navigate-outline" onPress={() => router.push(routes.directions({ id: facility.locationId }))} /></Card>
+-      <Card className="gap-2"><Text className="font-heavy text-lg text-navy">Opening hours</Text><Text className="font-body text-base text-slate">{facility.hours}</Text></Card>
+-      <Card className="gap-3"><Text className="font-heavy text-lg text-navy">Services</Text>{facility.services.map(s => <Text key={s} className="font-body text-base text-slate">• {s}</Text>)}</Card>
+-      <AppButton label={`Facility announcements (${announcements.filter(a => a.facilityId === id).length})`} variant="secondary" icon="notifications-outline" onPress={() => router.push({ pathname: '/announcements', params: { facilityId: id } })} />
+-    </>}
+-  </ScrollView>;
++  const {
++    data: { facilities, announcements },
++    ready,
++    prefs,
++    save,
++    status,
++  } = useFacilities();
++  const facility = facilities.find((f) => f.id === id);
++  return (
++    <ScrollView
++      className="flex-1 bg-paper"
++      contentContainerStyle={{ paddingTop: insets.top + 8, padding: 20, gap: 18, paddingBottom: 40 }}
++    >
++      <AppButton
++        label="Back to facilities"
++        variant="ghost"
++        icon="arrow-back"
++        onPress={() => router.replace('/facilities')}
++      />
++      <SourceNote />
++      {!facility && (status === 'loading' || status === 'unavailable') ? null : !facility ? (
++        <Card className="gap-2">
++          <Text className="font-heavy text-xl text-navy">Facility not found</Text>
++          <Text className="font-body text-slate">Return to the list and choose a facility.</Text>
++        </Card>
++      ) : (
++        <>
++          <View className="rounded-lg bg-navy p-6">
++            <Text className="font-semibold text-sm text-gold">{facility.category.toUpperCase()}</Text>
++            <Text className="mt-3 font-heavy text-3xl text-white">{facility.name}</Text>
++            <Text className="mt-3 font-body text-base text-white">{facility.description}</Text>
++          </View>
++          <AppButton
++            label={prefs.favorites[facility.id] ? 'Remove from favourites' : 'Save to favourites'}
++            icon={prefs.favorites[facility.id] ? 'bookmark' : 'bookmark-outline'}
++            variant="secondary"
++            disabled={!ready}
++            onPress={() =>
++              void save((p) => {
++                const favorites = { ...p.favorites };
++                if (favorites[facility.id]) delete favorites[facility.id];
++                else favorites[facility.id] = facility.name;
++                return { ...p, favorites };
++              })
++            }
++          />
++          <Card className="gap-3">
++            <Text className="font-heavy text-lg text-navy">Location</Text>
++            <Text className="font-body text-base text-slate">
++              {[
++                facility.building,
++                floorLabel(LOCATIONS.find((l) => l.id === facility.locationId)?.floor ?? null),
++                'BUE campus',
++              ]
++                .filter(Boolean)
++                .join(' · ')}
++            </Text>
++            <AppButton
++              label="Get directions"
++              icon="navigate-outline"
++              onPress={() => router.push(routes.directions({ id: facility.locationId }))}
++            />
++            <GoogleCampusMap />
++          </Card>
++          <Card className="gap-2">
++            <Text className="font-heavy text-lg text-navy">Opening hours</Text>
++            <Text className="font-body text-base text-slate">{facility.hours}</Text>
++          </Card>
++          <Card className="gap-3">
++            <Text className="font-heavy text-lg text-navy">Services</Text>
++            {facility.services.map((s) => (
++              <Text key={s} className="font-body text-base text-slate">
++                • {s}
++              </Text>
++            ))}
++          </Card>
++          <AppButton
++            label={`Facility announcements (${announcements.filter((a) => a.facilityId === id).length})`}
++            variant="secondary"
++            icon="notifications-outline"
++            onPress={() => router.push({ pathname: '/announcements', params: { facilityId: id } })}
++          />
++          <ReportIssue key={facility.id} facilityId={facility.id} />
++        </>
++      )}
++    </ScrollView>
++  );
+ }
+diff --git a/seek/src/features/facilities/services/catalog.ts b/seek/src/features/facilities/services/catalog.ts
+new file mode 100644
+--- /dev/null
++++ b/seek/src/features/facilities/services/catalog.ts
+@@ -0,0 +1,141 @@
++import AsyncStorage from '@react-native-async-storage/async-storage';
++import { collection, doc, onSnapshot, runTransaction, serverTimestamp } from 'firebase/firestore';
++import { cacheNamespace, dataMode, db } from '@/services/firebase/firebase';
++import { ensureUser } from '@/services/firebase/auth';
++import { facilities as samples, announcements as examples } from '../data/samples';
++import { decodeFacility, decodeNotice, newestFirst, validateReport, type Issue } from '../logic';
++import type { Facility, Notice } from '../types';
++
++export type Catalog = { facilities: Facility[]; announcements: Notice[] };
++export type State = {
++  data: Catalog;
++  status: 'loading' | 'sample' | 'live' | 'cache' | 'unavailable';
++  stamp?: string;
++  message?: string;
++};
++export const initial: State = { data: { facilities: [], announcements: [] }, status: 'loading' };
++const key = cacheNamespace + '.catalog';
++let cacheWrite = Promise.resolve();
++export function watchCatalog(change: (s: State) => void) {
++  let active = true;
++  let last: State | undefined;
++  let failure = '';
++  const stops: (() => void)[] = [];
++  function emit(s: State) {
++    if (active) change(s);
++  }
++  function offline(message: string) {
++    failure = message;
++    emit(last ? { ...last, status: 'cache', message } : { ...initial, status: 'unavailable', message });
++  }
++  if (dataMode === 'demo') {
++    emit({ data: { facilities: samples, announcements: newestFirst(examples) }, status: 'sample' });
++    return () => {};
++  }
++  const timer = setTimeout(() => offline('Waiting for the campus service.'), 9000);
++  void (async () => {
++    try {
++      await cacheWrite;
++      const raw = await AsyncStorage.getItem(key);
++      if (raw && active) {
++        const stored = JSON.parse(raw);
++        if (!Array.isArray(stored.facilities) || !Array.isArray(stored.announcements)) throw new Error();
++        last = {
++          data: {
++            facilities: stored.facilities.map((f: Facility) => decodeFacility(f.id, f)),
++            announcements: newestFirst(stored.announcements.map((a: Notice) => decodeNotice(a.id, a))),
++          },
++          stamp: stored.stamp,
++          status: 'cache',
++        };
++        emit(last);
++      }
++    } catch {
++      /* A malformed cache is replaced after the next successful read. */
++    }
++    if (!active) return;
++    try {
++      if (!db) throw new Error('Configuration');
++      await ensureUser();
++      if (!active) return;
++      let facilities: Facility[] | undefined;
++      let announcements: Notice[] | undefined;
++      const current = new Set<string>();
++      const fail = () => {
++        clearTimeout(timer);
++        offline('Campus data could not be refreshed. Check your connection and retry.');
++      };
++      for (const name of ['facilities', 'announcements'] as const) {
++        stops.push(
++          onSnapshot(
++            collection(db, name),
++            { includeMetadataChanges: true },
++            (snap) => {
++              if (!active) return;
++              if (snap.metadata.fromCache) {
++                current.delete(name);
++                if (last) offline('Showing the last saved campus data.');
++                return;
++              }
++              try {
++                if (name === 'facilities')
++                  facilities = snap.docs
++                    .map((d) => decodeFacility(d.id, d.data()))
++                    .sort((a, b) => a.name.localeCompare(b.name));
++                else announcements = newestFirst(snap.docs.map((d) => decodeNotice(d.id, d.data())));
++                current.add(name);
++                if (current.size !== 2 || !facilities || !announcements) return;
++                clearTimeout(timer);
++                failure = '';
++                const data = { facilities, announcements };
++                const stamp = new Date().toISOString();
++                last = { data, stamp, status: 'live' };
++                emit(last);
++                cacheWrite = cacheWrite
++                  .then(() => AsyncStorage.setItem(key, JSON.stringify({ ...data, stamp })))
++                  .catch(() => {
++                    if (last && last.stamp === stamp && !failure)
++                      emit({ ...last, message: 'This device could not save an offline copy.' });
++                  });
++              } catch {
++                current.delete(name);
++                fail();
++              }
++            },
++            () => {
++              current.delete(name);
++              fail();
++            }
++          )
++        );
++      }
++    } catch {
++      clearTimeout(timer);
++      offline('Campus service unavailable. Check your connection or Firebase configuration.');
++    }
++  })();
++  return () => {
++    active = false;
++    clearTimeout(timer);
++    stops.forEach((stop) => stop());
++  };
++}
++export async function submitIssue(issue: Issue) {
++  const error = validateReport(issue);
++  if (error) throw new Error(error);
++  if (!db) throw new Error('Connect to the campus service to send a report.');
++  const store = db,
++    uid = await ensureUser(),
++    ref = doc(collection(store, 'reports'));
++  await runTransaction(store, async (tx) => {
++    const facility = await tx.get(doc(store, 'facilities', issue.facilityId));
++    if (!facility.exists()) throw new Error('Facility unavailable');
++    tx.set(ref, {
++      ...issue,
++      message: issue.message.trim(),
++      ownerId: uid,
++      status: 'new',
++      createdAt: serverTimestamp(),
++    });
++  });
++}
+diff --git a/seek/src/features/facilities/services/push.ts b/seek/src/features/facilities/services/push.ts
+new file mode 100644
+--- /dev/null
++++ b/seek/src/features/facilities/services/push.ts
+@@ -0,0 +1,92 @@
++import { Platform } from 'react-native';
++import Constants from 'expo-constants';
++import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
++import { db, dataMode } from '@/services/firebase/firebase';
++import { ensureUser } from '@/services/firebase/auth';
++// Lazy import prevents Expo Go's unsupported remote notification path from running at startup.
++export function pushAvailability() {
++  if (Platform.OS === 'web') return 'Open the phone app to enable push notifications.';
++  if (Constants.executionEnvironment === 'storeClient')
++    return 'Real push notifications need a development build. See START_HERE.md.';
++  if (!db || dataMode !== 'firebase') return 'Connect Firebase before enabling announcement notifications.';
++  if (!Constants.expoConfig?.extra?.eas?.projectId)
++    return 'Add your Expo project ID before enabling notifications.';
++  return null;
++}
++export async function enablePush(language: 'en' | 'ar') {
++  const unavailable = pushAvailability();
++  if (unavailable) throw new Error(unavailable);
++  const N = await import('expo-notifications');
++  if (Platform.OS === 'android')
++    await N.setNotificationChannelAsync('announcements', {
++      name: 'Facility announcements',
++      importance: N.AndroidImportance.DEFAULT,
++    });
++  let permission = await N.getPermissionsAsync();
++  if (!permission.granted) permission = await N.requestPermissionsAsync();
++  const allowed = permission.granted || permission.ios?.status === N.IosAuthorizationStatus.PROVISIONAL;
++  if (!allowed)
++    throw new Error('Notifications are disabled. You can allow them later in your phone settings.');
++  const uid = await ensureUser();
++  const token = (
++    await N.getExpoPushTokenAsync({
++      projectId: Constants.expoConfig!.extra!.eas.projectId,
++    })
++  ).data;
++  await setDoc(doc(db!, 'pushTokens', token), {
++    token,
++    ownerId: uid,
++    enabled: true,
++    language,
++    updatedAt: serverTimestamp(),
++  });
++  return token;
++}
++export async function updatePushLanguage(token: string, language: 'en' | 'ar') {
++  if (!db) throw new Error('Firebase is not configured.');
++  await ensureUser();
++  await setDoc(doc(db, 'pushTokens', token), { language, updatedAt: serverTimestamp() }, { merge: true });
++}
++export async function disablePush(token: string) {
++  if (!db) throw new Error('Firebase is not configured.');
++  await ensureUser();
++  await setDoc(
++    doc(db, 'pushTokens', token),
++    { enabled: false, updatedAt: serverTimestamp() },
++    { merge: true }
++  );
++}
++export async function listenForPush(onOpen: (id: string) => void, onReceive: (id: string) => void) {
++  if (pushAvailability()) return () => {};
++  const N = await import('expo-notifications');
++  N.setNotificationHandler({
++    handleNotification: async () => ({
++      shouldShowBanner: true,
++      shouldShowList: true,
++      shouldPlaySound: false,
++      shouldSetBadge: false,
++    }),
++  });
++  const seen = new Set<string>();
++  function respond(response: import('expo-notifications').NotificationResponse) {
++    const request = response.notification.request;
++    if (seen.has(request.identifier)) return;
++    seen.add(request.identifier);
++    const id = request.content.data?.announcementId;
++    if (typeof id === 'string') onOpen(id);
++  }
++  const listener = N.addNotificationResponseReceivedListener(respond);
++  const received = N.addNotificationReceivedListener((n) => {
++    const id = n.request.content.data?.announcementId;
++    if (typeof id === 'string') onReceive(id);
++  });
++  const last = N.getLastNotificationResponse();
++  if (last) {
++    respond(last);
++    N.clearLastNotificationResponse();
++  }
++  return () => {
++    listener.remove();
++    received.remove();
++  };
++}
+diff --git a/seek/src/features/personal-hub/data/defaults.ts b/seek/src/features/personal-hub/data/defaults.ts
+--- a/seek/src/features/personal-hub/data/defaults.ts
++++ b/seek/src/features/personal-hub/data/defaults.ts
+@@ -3,5 +3,5 @@
+ import type { Preferences, Profile } from '../types';
+ 
+ export const DEFAULT_FAVORITES = ['library', 'food-court'];
+-export const DEFAULT_PROFILE: Profile = { name: 'Hana', studentId: '239489', faculty: '', email: '' };
++export const DEFAULT_PROFILE: Profile = { name: 'Maya', studentId: '239793', faculty: '', email: '' };
+ export const DEFAULT_PREFERENCES: Preferences = { remindersEnabled: true, reminderTime: `${DEFAULT_REMINDER_MINUTES} minutes before` };
+diff --git a/seek/src/features/personal-hub/screens/FavoritesScreen.tsx b/seek/src/features/personal-hub/screens/FavoritesScreen.tsx
+--- a/seek/src/features/personal-hub/screens/FavoritesScreen.tsx
++++ b/seek/src/features/personal-hub/screens/FavoritesScreen.tsx
+@@ -8,9 +8,14 @@
+ import type { CampusPlace } from '../types';
+ import { usePersonalHub } from '../hooks/usePersonalHub';
+ 
++import { useFacilities } from '@/features/facilities/providers/FacilitiesProvider';
++import { AppButton } from '@/components/ui/AppButton';
+ export default function FavoritesScreen() {
+   const { favoriteIds, loading, loadError, favoritesError, savingFavorites: saving, toggleFavorite, reload } = usePersonalHub();
+-  const error = loadError || favoritesError;
++  const {prefs, save, ready, preferenceError}=useFacilities();
++  const savedFacilities=Object.entries(prefs.favorites);
++  const total=favoriteIds.length+savedFacilities.length;
++  const error = loadError || favoritesError || preferenceError;
+ 
+   const saved = PLACES.filter(place => favoriteIds.includes(place.id));
+   return (
+@@ -20,15 +25,20 @@
+         <View style={s.summary}>
+           <View style={s.summaryIcon}><Ionicons name="bookmark" size={20} color={C.navy} /></View>
+           <View style={{ flex: 1 }}>
+-            <Text style={s.summaryTitle}>{loading ? 'Loading saved places…' : loadError ? 'Saved places unavailable' : `${favoriteIds.length} saved ${favoriteIds.length === 1 ? 'place' : 'places'}`}</Text>
++            <Text style={s.summaryTitle}>{loading ? 'Loading saved places…' : loadError ? 'Saved places unavailable' : `${total} saved ${total} === 1 ? 'place' : 'places'}`}</Text>
+             <Text style={s.summaryText}>Pinned locations are saved on this device.</Text>
+           </View>
+         </View>
+ 
+         {!!error && <Text accessibilityLiveRegion="polite" style={{ color: C.red, marginBottom: 12 }}>{error}</Text>}
+         {loadError && <Pressable accessibilityRole="button" onPress={() => void reload()} style={{ marginBottom: 16 }}><Text style={{ color: C.navy }}>Retry saved places</Text></Pressable>}
++        {savedFacilities.length>0 && <SectionTitle title="Saved facilities" />}
++        {savedFacilities.map(([id,name])=><Card key={id} style={{marginBottom:10}}>
++          <AppButton label={name} variant="ghost" onPress={()=>router.push({pathname:'/facility/[id]',params:{id}})}/>
++          <AppButton label={`Remove ${name} from favourites`} variant="secondary" disabled={!ready} onPress={()=>void save(p=>{const favorites={...p.favorites};delete favorites[id];return {...p,favorites};})}/>
++        </Card>)}
+         <SectionTitle title="Pinned places" />
+-        {loading ? <ActivityIndicator color={C.navy} style={{ marginTop: 30 }} /> : loadError ? null : saved.length === 0 ? (
++        {loading ? <ActivityIndicator color={C.navy} style={{ marginTop: 30 }} /> : loadError ? null : total === 0 ? (
+           <Card style={s.empty}>
+             <View style={s.emptyIcon}><Ionicons name="bookmark-outline" size={28} color={C.navy} /></View>
+             <Text style={s.emptyTitle}>No favorites yet</Text>
+diff --git a/seek/src/features/personal-hub/screens/HomeScreen.tsx b/seek/src/features/personal-hub/screens/HomeScreen.tsx
+--- a/seek/src/features/personal-hub/screens/HomeScreen.tsx
++++ b/seek/src/features/personal-hub/screens/HomeScreen.tsx
+@@ -2,7 +2,7 @@
+ import { router } from 'expo-router';
+ import { Pressable, StyleSheet, Text, View } from 'react-native';
+ 
+-import { announcements } from '@/features/facilities';
++import { useFacilities } from '@/features/facilities/providers/FacilitiesProvider';
+ import { formatTime, useSchedule, type Day } from '@/features/schedule';
+ import { routes } from '@/navigation/types';
+ import { fonts } from '@/theme/tokens';
+@@ -14,7 +14,8 @@
+   const { lecturesOn } = useSchedule();
+   const { profile, favoriteIds, loading, loadError, reload } = usePersonalHub();
+   const name = profile.name;
+-  const savedCount = favoriteIds.length;
++  const {data:{announcements},prefs,status}=useFacilities();
++  const savedCount = favoriteIds.length+Object.keys(prefs.favorites).length;
+ 
+   const now = new Date();
+   const day = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][now.getDay()];
+@@ -86,9 +87,9 @@
+       {notice && <Card>
+         <View style={common.row}>
+           <View style={s.announcementIcon}><Ionicons name="megaphone-outline" size={20} color={C.navy} /></View>
+-          <View style={{ flex: 1 }}><Text style={s.announcementTag}>CAMPUS NEWS · EXAMPLE</Text><Text style={s.announcementTitle}>{notice.en.title}</Text></View>
++          <View style={{ flex: 1 }}><Text style={s.announcementTag}>{status==='sample'?'CAMPUS NEWS · SAMPLE':status==='cache'?'CAMPUS NEWS · OFFLINE':'CAMPUS NEWS'}</Text><Text style={s.announcementTitle}>{notice[prefs.language].title}</Text></View>
+         </View>
+-        <Text style={s.announcementBody}>{notice.en.body}</Text>
++        <Text style={s.announcementBody}>{notice[prefs.language].body}</Text>
+       </Card>}
+     </Screen>
+   );
+diff --git a/seek/src/services/firebase/auth.native.ts b/seek/src/services/firebase/auth.native.ts
+new file mode 100644
+--- /dev/null
++++ b/seek/src/services/firebase/auth.native.ts
+@@ -0,0 +1,37 @@
++import AsyncStorage from '@react-native-async-storage/async-storage';
++import {
++  connectAuthEmulator,
++  initializeAuth,
++  getAuth,
++  getReactNativePersistence,
++  signInAnonymously,
++} from 'firebase/auth';
++import { emulatorHost, firebaseApp } from './firebase';
++function authInstance() {
++  if (!firebaseApp) throw new Error('Firebase is not configured.');
++  try {
++    return initializeAuth(firebaseApp, {
++      persistence: getReactNativePersistence(AsyncStorage),
++    });
++  } catch (error) {
++    if ((error as { code?: string }).code === 'auth/already-initialized') return getAuth(firebaseApp);
++    throw error;
++  }
++}
++let connected = false;
++let pending: Promise<string> | null = null;
++export async function ensureUser(): Promise<string> {
++  const auth = authInstance();
++  if (!connected && emulatorHost) {
++    connectAuthEmulator(auth, 'http://' + emulatorHost + ':9099', { disableWarnings: true });
++    connected = true;
++  }
++  await auth.authStateReady();
++  if (auth.currentUser) return auth.currentUser.uid;
++  pending ??= signInAnonymously(auth)
++    .then((r) => r.user.uid)
++    .finally(() => {
++      pending = null;
++    });
++  return pending;
++}
+diff --git a/seek/src/services/firebase/auth.ts b/seek/src/services/firebase/auth.ts
+new file mode 100644
+--- /dev/null
++++ b/seek/src/services/firebase/auth.ts
+@@ -0,0 +1,20 @@
++import { connectAuthEmulator, getAuth, signInAnonymously } from 'firebase/auth';
++import { emulatorHost, firebaseApp } from './firebase';
++let connected = false;
++let pending: Promise<string> | null = null;
++export async function ensureUser(): Promise<string> {
++  if (!firebaseApp) throw new Error('Firebase is not configured.');
++  const auth = getAuth(firebaseApp);
++  if (!connected && emulatorHost) {
++    connectAuthEmulator(auth, 'http://' + emulatorHost + ':9099', { disableWarnings: true });
++    connected = true;
++  }
++  await auth.authStateReady();
++  if (auth.currentUser) return auth.currentUser.uid;
++  pending ??= signInAnonymously(auth)
++    .then((r) => r.user.uid)
++    .finally(() => {
++      pending = null;
++    });
++  return pending;
++}
+diff --git a/seek/src/services/firebase/firebase-native.d.ts b/seek/src/services/firebase/firebase-native.d.ts
+new file mode 100644
+--- /dev/null
++++ b/seek/src/services/firebase/firebase-native.d.ts
+@@ -0,0 +1,10 @@
++import 'firebase/auth';
++// Firebase exposes this function at runtime in its React Native entry point,
++// but the firebase/auth type barrel currently omits it.
++declare module 'firebase/auth' {
++  export function getReactNativePersistence(storage: {
++    getItem(key: string): Promise<string | null>;
++    setItem(key: string, value: string): Promise<void>;
++    removeItem(key: string): Promise<void>;
++  }): import('firebase/auth').Persistence;
++}
+diff --git a/seek/src/services/firebase/firebase.ts b/seek/src/services/firebase/firebase.ts
+new file mode 100644
+--- /dev/null
++++ b/seek/src/services/firebase/firebase.ts
+@@ -0,0 +1,34 @@
++import { getApp, getApps, initializeApp } from 'firebase/app';
++import { connectFirestoreEmulator, getFirestore } from 'firebase/firestore';
++const firebaseConfig = {
++  apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY,
++  authDomain: process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN,
++  projectId: process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID,
++  storageBucket: process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET,
++  messagingSenderId: process.env.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
++  appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID,
++};
++// Demo is an explicit mode. A live connection error never silently becomes demo data.
++export const emulatorHost = process.env.EXPO_PUBLIC_SEEK_EMULATOR_HOST;
++export const dataMode = emulatorHost
++  ? 'emulator'
++  : process.env.EXPO_PUBLIC_DATA_MODE === 'firebase'
++    ? 'firebase'
++    : 'demo';
++export const firebaseConfigured = !!(
++  firebaseConfig.apiKey &&
++  firebaseConfig.projectId &&
++  firebaseConfig.appId
++);
++const localConfig = { apiKey: 'local-demo-only', projectId: 'demo-seek', appId: '1:123:web:demo' };
++const config = emulatorHost ? localConfig : firebaseConfig;
++export const firebaseApp =
++  dataMode === 'emulator' || (dataMode === 'firebase' && firebaseConfigured)
++    ? getApps().some((app) => app.name === '[DEFAULT]')
++      ? getApp()
++      : initializeApp(config)
++    : null;
++export const db = firebaseApp ? getFirestore(firebaseApp) : null;
++if (db && emulatorHost) connectFirestoreEmulator(db, emulatorHost, 8080);
++export const cacheNamespace =
++  'seek.facilities.v2.' + dataMode + '.' + (config.projectId || 'sample') + '.' + (emulatorHost || '');
+diff --git a/seek/tests/facilities.test.mjs b/seek/tests/facilities.test.mjs
+new file mode 100644
+--- /dev/null
++++ b/seek/tests/facilities.test.mjs
+@@ -0,0 +1,38 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {
++  decodeFacility,
++  decodeNotice,
++  searchFacilities,
++  newestFirst,
++  validateReport,
++} from '../src/features/facilities/logic.ts';
++import { facilities, announcements } from '../src/features/facilities/data/samples.ts';
++
++test('directory combines category, building, and service words without case or spacing sensitivity', () => {
++  assert.deepEqual(
++    searchFacilities(facilities, 'Services', '  BINDING  9 ').map((f) => f.id),
++    ['copy-center']
++  );
++  assert.deepEqual(searchFacilities(facilities, 'Library', 'binding'), []);
++  assert.equal(searchFacilities(facilities, 'All', '').length, 5);
++  assert.throws(() => decodeFacility('bad', { ...facilities[0], services: 'Seating' }));
++});
++test('notice conversion accepts Firestore time and cached ISO dates, falls back to English, and sorts newest first', () => {
++  const ts = { toDate: () => new Date('2026-11-29T10:05:00Z') };
++  const n = decodeNotice('new', { ...announcements[0], date: ts, ar: null });
++  assert.equal(n.ar.title, n.en.title);
++  assert.equal(decodeNotice(n.id, n).date, n.date);
++  assert.equal(newestFirst([decodeNotice('older', announcements[1]), n])[0].id, 'new');
++  assert.throws(() => decodeNotice('bad', { ...n, date: 'yesterday' }));
++});
++test('issue form validates facility, allowed category and trimmed message at both character limits', () => {
++  const check = (message, changes = {}) =>
++    validateReport({ facilityId: 'library', category: 'Maintenance', message, ...changes });
++  assert.ok(check('         a   '));
++  assert.equal(check('1234567890'), null);
++  assert.equal(check('a'.repeat(500)), null);
++  assert.ok(check('a'.repeat(501)));
++  assert.ok(check('Enough words here', { category: 'x' }));
++  assert.ok(check('Enough words here', { facilityId: '' }));
++});
+diff --git a/start.sh b/start.sh
+--- a/start.sh
++++ b/start.sh
+@@ -2,7 +2,12 @@
+ set -euo pipefail
+ cd "$(dirname "$0")"
+ 
++if [[ -n "${CONDA_PREFIX:-}" && -x "$CONDA_PREFIX/bin/node" ]]; then
++  export PATH="$CONDA_PREFIX/bin:$PATH"
++fi
++
+ if ! command -v node >/dev/null || ! node -e 'const [m,n]=process.versions.node.split(".").map(Number); process.exit((m===22 && n>=18 || m===24 && n>=3) ? 0 : 1)'; then
++  echo "Current Node: $(command -v node || echo unavailable) $(node -v 2>/dev/null || true)"
+   echo "Install Node.js 22.18 or newer within the 22.x series, or Node.js 24.3+ within 24.x, then open a new terminal and try again."
+   exit 1
+ fi

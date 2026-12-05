@@ -1,0 +1,71 @@
+Seek • Maya 239793 • verification on 29 November 2026
+Runtime: Node 24.22.3, Java 21, Chromium, Expo and the local Firebase emulator suite. Campus content was seeded demonstration data.
+
+Maya’s three unit cases
+1. A category plus service/building words selects the expected facilities regardless of case and outer whitespace.
+2. Firestore dates and cached dates convert consistently. If Arabic copy is incomplete, English is used. Newest notices appear first.
+3. A report requires a facility, an allowed category and a trimmed description of 10–500 characters. Values either side of both length limits are checked.
+
+Client tests (three Maya cases and eight earlier campus cases)
+✔ matches catalog text and building codes, ignoring case and extra spaces (1.596151ms)
+✔ each campus route follows connected walkway edges between its selected endpoints (13.679405ms)
+✔ history survives a new store, handles overlapping writes, and isolates students (1.273856ms)
+✔ a failed history write can be retried and corrupt history recovers (0.585222ms)
+✔ GPS walking links preserve origin and target the named campus destination (0.43443ms)
+✔ room search accepts timetable codes with different spacing, punctuation and case (0.439858ms)
+✔ only exact Seek codes for catalog origins select a starting point (0.208617ms)
+✔ Gate 2 QR and room H-201 resolve to a route ending at Building H (0.167396ms)
+✔ directory combines category, building, and service words without case or spacing sensitivity (1.935883ms)
+✔ notice conversion accepts Firestore time and cached ISO dates, falls back to English, and sorts newest first (0.862701ms)
+✔ issue form validates facility, allowed category and trimmed message at both character limits (0.299341ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 188.701772
+
+Backend and access-rule tests
+✔ seed is repeatable and the app reads joined bilingual campus data (2260.062991ms)
+✔ authentication and maintainer roles protect catalog access (687.384988ms)
+✔ profile is private, uses the Auth email and permits only approved fields (60.492202ms)
+✔ profile-photo upload enforces ownership and accepted image type (139.166078ms)
+✔ callable supports create, edit, adjacent classes and repeated delete (308.555051ms)
+✔ simultaneous overlapping inserts result in exactly one saved class (3286.390569ms)
+✔ students cannot change another timetable or bypass schedule validation (50.715931ms)
+✔ callable rejects a write without a Firebase session (2.995611ms)
+✔ valid facility reports are accepted and other students cannot read or forge reports (376.678491ms)
+✔ device opt-in can be disabled only by its owner and tokens cannot be listed by students (41.108729ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7866.129696
+
+Browser walkthrough using the root launcher
+PASS Original directory opens using live local Firestore
+PASS Combined service and building search, category filter and details
+PASS One-tap save, reopen from Favorites, remove, and confirm removal after reload
+PASS Form validation and successful report persisted in Firestore
+PASS Facility-scoped notices, persistent read state, persistent Arabic and translated title
+PASS Live Firestore update reaches announcements and Arabic Home dashboard
+PASS Facility directions accepts browser-simulated GPS and offers a walking route
+PASS Back returns to facility details and recovers from a direct directions link
+PASS After reload with backend blocked the saved directory remains available
+PASS First-time visitor offline sees an explicit unavailable state
+
+Build checks
+PASS TypeScript (npx tsc --noEmit)
+PASS Expo JavaScript bundles exported for Android and iOS
+Device installation and signed cloud builds were outside this run.
+
+Reproduce after installing dependencies with the root launcher. Stop the launcher before starting the backend tests, which need its emulator ports.
+  (cd seek && npm test && npx tsc --noEmit)
+  (cd backend && npm test)
+  (cd seek && npx expo export --platform android --platform ios)
+Repeat the browser steps in START_HERE.md. Simulate loss of Firestore/Auth connections without stopping Metro to test a browser reload with cached records. A second browser profile exercises the no-cache state.
