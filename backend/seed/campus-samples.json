@@ -12,6 +12,11 @@
         "Book borrowing",
         "Study spaces",
         "Digital resources"
+      ],
+      "amenities": [
+        "Quiet",
+        "Power sockets",
+        "Wi-Fi"
       ]
     },
     {
@@ -67,6 +72,24 @@
         "Printing",
         "Photocopying",
         "Binding"
+      ]
+    },
+    {
+      "id": "slc-lounge",
+      "name": "SLC Study Lounge",
+      "category": "Services",
+      "building": "Building 10",
+      "locationId": "slc",
+      "description": "A sample shared study space in the SLC building.",
+      "hours": "Daily · 24 hours",
+      "services": [
+        "Study spaces",
+        "Printing"
+      ],
+      "amenities": [
+        "Power sockets",
+        "Wi-Fi",
+        "Group tables"
       ]
     }
   ],

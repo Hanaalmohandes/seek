@@ -1,17 +1,48 @@
 import { isFacility, isNotice } from '../services/catalogValidation';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useEffect, useState, type PropsWithChildren } from 'react';
-import { CatalogContext } from '../contexts/CatalogContext';
+import { useCallback, useEffect, useRef, useState, type PropsWithChildren } from 'react';
+import { CatalogContext, type NoticePrefs } from '../contexts/CatalogContext';
 import { facilities as bundledFacilities, announcements as bundledNotices } from '../data/samples';
 import { catalogConfigured, subscribeCatalog } from '../services/catalog';
 import type { Facility, Notice } from '../types';
 const key = 'seek:catalog:v1';
+const prefsKey = 'seek:notices:v1';
+const defaultPrefs: NoticePrefs = { language: 'en', read: [] };
+function cleanPrefs(value: unknown): NoticePrefs {
+  if (!value || typeof value !== 'object') return defaultPrefs;
+  const row = value as Record<string, unknown>;
+  return { language: row.language === 'ar' ? 'ar' : 'en', read: Array.isArray(row.read) ? row.read.filter((id): id is string => typeof id === 'string') : [] };
+}
 export function CatalogProvider({ children }: PropsWithChildren) {
   const [data, setData] = useState({ facilities: bundledFacilities, announcements: bundledNotices });
   const [loading, setLoading] = useState(catalogConfigured);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<'offline' | 'live'>('offline');
   const [attempt, setAttempt] = useState(0);
+  const [prefs, setPrefs] = useState(defaultPrefs);
+  const [prefsReady, setPrefsReady] = useState(false);
+  const [prefsError, setPrefsError] = useState<string | null>(null);
+  const prefsRef = useRef(defaultPrefs);
+  const prefsQueue = useRef(Promise.resolve());
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem(prefsKey).then(raw => {
+      if (!active) return;
+      let next = defaultPrefs;
+      try { next = cleanPrefs(raw ? JSON.parse(raw) : null); } catch { setPrefsError('Saved notice settings could not be read. Your next change replaces them.'); }
+      prefsRef.current = next; setPrefs(next); setPrefsReady(true);
+    }).catch(() => { if (active) { setPrefsError('Notice settings could not be loaded.'); setPrefsReady(true); } });
+    return () => { active = false; };
+  }, []);
+  const savePrefs = useCallback((edit: (prefs: NoticePrefs) => NoticePrefs) => {
+    const task = prefsQueue.current.then(async () => {
+      const next = cleanPrefs(edit(prefsRef.current));
+      await AsyncStorage.setItem(prefsKey, JSON.stringify(next));
+      prefsRef.current = next; setPrefs(next); setPrefsError(null);
+    });
+    prefsQueue.current = task.catch(() => setPrefsError('That change could not be saved. Please try again.'));
+    return prefsQueue.current;
+  }, []);
   useEffect(() => {
     let active = true;
     let stop = () => {};
@@ -50,5 +81,5 @@ export function CatalogProvider({ children }: PropsWithChildren) {
     })();
     return () => { active = false; stop(); };
   }, [attempt]);
-  return <CatalogContext.Provider value={{ ...data, loading, error, mode, reload: () => setAttempt(value => value + 1) }}>{children}</CatalogContext.Provider>;
+  return <CatalogContext.Provider value={{ ...data, loading, error, mode, reload: () => setAttempt(value => value + 1), prefs, prefsReady, prefsError, savePrefs }}>{children}</CatalogContext.Provider>;
 }

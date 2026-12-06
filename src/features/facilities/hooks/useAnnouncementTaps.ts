@@ -9,7 +9,7 @@ export function useAnnouncementTaps(ready: boolean) {
     let stop = () => {};
     let active = true;
     listenForAnnouncementTaps(target => {
-      router.push({ pathname: '/announcements', params: target.facilityId ? { facilityId: target.facilityId } : {} });
+      router.push({ pathname: '/announcements', params: { noticeId: target.announcementId } });
     }).then(remove => { if (active) stop = remove; else remove(); }).catch(() => {});
     return () => { active = false; stop(); };
   }, [ready]);
