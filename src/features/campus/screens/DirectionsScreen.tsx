@@ -1,10 +1,7 @@
-// Directions (UC1: Get Directions). Route: src/app/directions/[id].tsx
-// UI prototype: shows a sample route preview for the chosen place (no route-finding yet).
-// Params (typed in @/navigation/types): `id` is a place (e.g. "law") or a building (e.g. "14");
-// optional `from` pre-selects a starting point chip (e.g. "gate-3").
+import { ROUTE_SCALE_VERIFIED } from '../data/navigationAccuracy';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -17,24 +14,37 @@ import { colors } from '@/theme/tokens';
 import { BuildingPlate } from '../components/BuildingPlate';
 import { CampusMap } from '../components/CampusMap';
 import { whereIs } from '../components/LocationCard';
-import { START_POINTS } from '../data/campus';
-import { sampleRoute } from '../data/samples';
+import { SaveRouteForm } from '../components/SaveRouteForm';
+import { ScanStartButton } from '../components/ScanStartButton';
+import { ROOMS } from '../data/rooms';
+import { LiveDirections } from '../components/LiveDirections';
+import { EDGES, METRES_PER_UNIT, NODES, START_POINTS } from '../data/campus';
+import { walkingRoute } from '../utils/walkingRoute';
 import { useLocations } from '../hooks/useLocations';
 
 export default function DirectionsScreen() {
   const insets = useSafeAreaInsets();
   const { id, from } = useLocalSearchParams<DirectionsParams>();
-  const { getLocation, getBuilding } = useLocations();
-  const [startId, setStartId] = useState(from ?? 'gate-1');
+  const { getLocation, getBuilding, scannedStartId } = useLocations();
+  const startId = from && (from === 'gps' || START_POINTS.some(s => s.id === from)) ? from : scannedStartId ?? 'gate-1';
 
-  const place = getLocation(id);
+  const changeStart = useCallback((id: string) => {
+    router.setParams({ from: id });
+  }, []);
+
+  const room = ROOMS.find(row => row.id === id);
+  const place = getLocation(room?.locationId ?? id);
   const building = getBuilding(place?.buildingId ?? id);
 
-  // Error state: the link points to a place that doesn't exist.
+  function goBack() {
+    if (router.canGoBack()) router.back();
+    else router.replace(routes.search());
+  }
+
   if (!building) {
     return (
       <View style={{ paddingTop: insets.top + 8 }} className="flex-1 bg-paper px-5">
-        <IconButton icon="arrow-back" label="Go back" onPress={() => router.back()} />
+        <IconButton icon="arrow-back" label="Go back" onPress={goBack} />
         <View className="flex-1 items-center justify-center gap-3 px-4">
           <View className="h-16 w-16 items-center justify-center rounded-full bg-apricot">
             <Ionicons name="help" size={30} color={colors.navy} />
@@ -51,62 +61,65 @@ export default function DirectionsScreen() {
     );
   }
 
-  const title = place?.name ?? building.title;
-  const route = sampleRoute(building); // sample preview for the prototype
+  const title = room?.code ?? place?.name ?? building.title;
+  const start = START_POINTS.find(s => s.id === startId);
+  const route = start ? walkingRoute(start, building, NODES, EDGES, METRES_PER_UNIT) : null;
 
   return (
     <View className="flex-1 bg-paper">
-      {/* Map with the route */}
-      <View style={{ height: '46%' }} className="bg-ground pb-6">
-        <CampusMap selectedBuildingId={building.id} route={route.points} />
+      <View style={{ height: '38%' }} className="bg-ground pb-6">
+        <CampusMap selectedBuildingId={building.id} route={route?.points} />
         <View style={{ top: insets.top + 8 }} className="absolute left-5">
-          <IconButton icon="arrow-back" label="Go back" onPress={() => router.back()} />
+          <IconButton icon="arrow-back" label="Go back" onPress={goBack} />
         </View>
       </View>
-
       <ScrollView
-        className="-mt-6 flex-1 rounded-t-3xl border-t border-line bg-white"
+        className="flex-1 rounded-t-3xl border-t border-line bg-white"
         contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
         contentContainerClassName="gap-5 px-5 pt-6">
-        {/* Destination */}
+        <Text className="font-semibold text-sm text-navy">{start ? 'A: ' + start.label + '  →  B: ' + building.title : 'Campus diagram · GPS gets you to campus'}</Text>
         <View className="flex-row items-center gap-4">
           <BuildingPlate code={building.code} size="md" />
           <View className="flex-1">
             <Text className="font-heavy text-xl text-navy">{title}</Text>
             <Text className="font-body text-sm text-slate">
-              {place ? whereIs(place, building) : building.description}
+              {room ? building.title + ' · Building entrance preview; indoor room not surveyed' : place ? whereIs(place, building) : building.description}
             </Text>
           </View>
         </View>
-
-        {/* Walking time */}
-        <View className="gap-2 rounded-2xl bg-navy px-5 py-4">
-          <View className="flex-row items-end gap-3">
-            <Text className="font-heavy text-4xl text-gold" style={{ includeFontPadding: false }}>
-              {route.minutes} min
-            </Text>
-            <Text className="pb-1 font-body text-base text-white">{route.metres} m walk</Text>
-          </View>
-          <View className="flex-row items-center gap-2">
-            <Ionicons name="accessibility" size={14} color={colors.apricot} />
-            <Text className="font-body text-xs text-apricot">Step-free: ramps across campus walkways</Text>
-          </View>
-        </View>
-
-        {/* Starting point */}
         <View className="gap-2">
-          <Text className="font-semibold text-sm text-slate">Starting from</Text>
+          <Text className="font-semibold text-sm text-slate">{start ? 'Starting from ' + start.label : 'Starting from current location'}</Text>
+          <ScanStartButton onPicked={changeStart} />
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-2">
+            <Chip label="Current location" selected={startId === 'gps'} onPress={() => changeStart('gps')} />
             {START_POINTS.map((s) => {
               const active = s.id === startId;
-              return <Chip key={s.id} label={s.label} selected={active} onPress={() => setStartId(s.id)} />;
+              return <Chip key={s.id} label={s.label} selected={active} onPress={() => changeStart(s.id)} />;
             })}
           </ScrollView>
         </View>
+        {startId === 'gps' && <LiveDirections key={building.id} building={building} />}
+        {start && <Text className="font-body text-sm text-slate">Google Maps has no walking paths inside BUE, so Seek does not send gate routes there. Use the diagram below with campus signs.</Text>}
+        {place && !place.buildingVerified && <Text className="font-body text-sm text-danger">This place’s building assignment has not been confirmed in the public university directory. Check with campus staff before following the preview.</Text>}
+        {route && <View className="gap-2 rounded-2xl bg-navy px-5 py-4">
+          <View className="flex-row items-end gap-3">
+            <Text className="font-heavy text-4xl text-white" style={{ includeFontPadding: false }}>
+              {ROUTE_SCALE_VERIFIED ? route.minutes + ' min' : 'Campus diagram'}
+            </Text>
+            <Text className="pb-1 font-body text-base text-white">{ROUTE_SCALE_VERIFIED ? route.metres + ' m walk' : 'A → B'}</Text>
+          </View>
+          <View className="flex-row items-center gap-2">
+            <Ionicons name="walk" size={14} color={colors.apricot} />
+            <Text className="font-body text-xs text-apricot">Schematic only. Entrances, gate access and paths are not field-verified.</Text>
+          </View>
+        </View>}
 
-        {/* Steps */}
+        <Text className="font-body text-sm text-slate">A selected origin or QR sign sets a starting point; this diagram does not track your movement. Follow campus signs and check access with university staff.</Text>
+
+        <SaveRouteForm from={startId} destination={id} />
         <View>
-          {route.steps.map((step, i) => {
+          {start && !route && <Text>No campus path is available from this starting point.</Text>}
+          {route?.steps.map((step, i) => {
             const last = i === route.steps.length - 1;
             return (
               <View key={`${i}-${step.instruction}`} className="flex-row gap-4">
@@ -114,7 +127,7 @@ export default function DirectionsScreen() {
                   <View
                     className={`h-8 w-8 items-center justify-center rounded-full ${last ? 'bg-gold' : 'bg-navy'}`}>
                     {last ? (
-                      <Ionicons name="flag" size={15} color={colors.navy} />
+                      <Ionicons name="flag" size={15} color={colors.surface} />
                     ) : (
                       <Text className="font-heavy text-sm text-white">{i + 1}</Text>
                     )}
@@ -123,7 +136,7 @@ export default function DirectionsScreen() {
                 </View>
                 <View className={`flex-1 pt-1 ${last ? '' : 'pb-5'}`}>
                   <Text className="font-semibold text-base text-navy">{step.instruction}</Text>
-                  {step.metres > 0 && <Text className="font-body text-sm text-slate">{step.metres} m</Text>}
+                  {ROUTE_SCALE_VERIFIED && step.metres > 0 && <Text className="font-body text-sm text-slate">{step.metres} m</Text>}
                 </View>
               </View>
             );

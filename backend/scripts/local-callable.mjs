@@ -1,4 +1,3 @@
-// Serve the same Firebase HTTPS handler locally while Auth and Firestore run in emulators.
 import express from 'express';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
@@ -13,9 +12,13 @@ export async function startLocalCallable() {
   app.use(express.json({ limit: '32kb' }));
   app.all('/demo-seek/us-central1/updateLecture', updateLecture);
   app.all('/demo-seek/us-central1/facilityCrowd', facilityCrowd);
-  const server = app.listen(5001, '127.0.0.1');
-  await once(server, 'listening');
-  return server;
+  const hosts = ['127.0.0.1', ...(process.env.HANA_LAN_HOST ? [process.env.HANA_LAN_HOST] : [])];
+  const servers = await Promise.all(hosts.map(async host => {
+    const server = app.listen(5001, host);
+    await once(server, 'listening');
+    return server;
+  }));
+  return { close: () => servers.forEach(server => server.close()) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

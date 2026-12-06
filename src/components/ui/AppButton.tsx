@@ -1,15 +1,18 @@
-// Shared button. Owns its look, pressed state and accessibility;
-// the feature only decides what happens on press.
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Pressable, Text } from 'react-native';
+import { Text } from 'react-native';
 
 import { colors } from '@/theme/tokens';
+
+import { LinkPressable, type LinkPressableProps } from './LinkPressable';
 
 type Variant = 'primary' | 'secondary' | 'ghost';
 
 type Props = {
   label: string;
-  onPress?: () => void;
+  onPress?: LinkPressableProps['onPress'];
+  onClick?: LinkPressableProps['onClick'];
+  href?: string;
+  role?: LinkPressableProps['role'];
   variant?: Variant;
   icon?: keyof typeof Ionicons.glyphMap;
   disabled?: boolean;
@@ -21,11 +24,14 @@ const STYLES: Record<Variant, { box: string; text: string; icon: string }> = {
   ghost: { box: 'active:bg-apricot/40', text: 'text-slate', icon: colors.slate },
 };
 
-export function AppButton({ label, onPress, variant = 'primary', icon, disabled = false }: Props) {
+export function AppButton({ label, onPress, onClick, href, role, variant = 'primary', icon, disabled = false }: Props) {
   const s = STYLES[variant];
   return (
-    <Pressable
+    <LinkPressable
       onPress={onPress}
+      onClick={onClick}
+      href={href}
+      role={role}
       disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={label}
@@ -34,6 +40,6 @@ export function AppButton({ label, onPress, variant = 'primary', icon, disabled 
       className={`flex-row items-center justify-center gap-2 rounded-md px-5 py-3.5 ${s.box}`}>
       {icon && <Ionicons name={icon} size={20} color={s.icon} />}
       <Text className={`font-heavy text-base ${s.text}`}>{label}</Text>
-    </Pressable>
+    </LinkPressable>
   );
 }

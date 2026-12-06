@@ -2,7 +2,7 @@
   "functions": {
     "source": ".",
     "codebase": "seek",
-    "runtime": "nodejs22",
+    "runtime": "nodejs24",
     "ignore": ["node_modules", ".git", ".local-data", ".firebase", "*.log", "test", "seed", "scripts", "README.md"]
   },
   "firestore": { "rules": "firestore.rules", "indexes": "firestore.indexes.json" },

@@ -1,1 +1,0 @@
-export const DEFAULT_REMINDER_MINUTES = 30;

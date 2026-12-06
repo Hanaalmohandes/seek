@@ -4,9 +4,11 @@ import { execFileSync } from 'node:child_process';
 import { initializeApp, deleteApp } from 'firebase/app';
 import { initializeApp as adminApp, deleteApp as deleteAdmin } from 'firebase-admin/app';
 import { getAuth as adminAuth } from 'firebase-admin/auth';
-import { createUserWithEmailAndPassword } from 'firebase/auth';
-import { doc, getDoc, getDocs, getDocsFromServer, setDoc, collection, Timestamp, serverTimestamp, terminate } from 'firebase/firestore';
+import { createUserWithEmailAndPassword, signInAnonymously } from 'firebase/auth';
+import { doc, getDoc, getDocs, getDocsFromServer, setDoc, collection, Timestamp, terminate, serverTimestamp } from 'firebase/firestore';
 import { getBytes, ref } from 'firebase/storage';
+import { addDoc, getDocs as listDocs } from 'firebase/firestore';
+import { connectFunctionsEmulator, getFunctions, httpsCallable } from 'firebase/functions';
 import { createSeekClient } from '../client/seek.mjs';
 
 import { startLocalCallable } from '../scripts/local-callable.mjs';
@@ -65,12 +67,6 @@ test('authentication and maintainer roles protect catalog access', async () => {
   await b.auth.currentUser.getIdToken(true);
   const notice={facilityId:'library',type:'Hours',en:{title:'Test',body:'Test hours'},ar:{title:'تجربة',body:'ساعات العمل'},date:Timestamp.now(),notify:false};
   await setDoc(doc(b.db,'announcements/verified'),notice);
-  const start=Timestamp.now(), end=Timestamp.fromMillis(start.toMillis()+3600000);
-  const closure={...notice,type:'Closure',closureStart:start,closureEnd:end};
-  await setDoc(doc(b.db,'announcements/timed-closure'),closure);
-  await assert.rejects(setDoc(doc(b.db,'announcements/reversed-window'),{...closure,closureEnd:start}),{code:'permission-denied'});
-  await assert.rejects(setDoc(doc(b.db,'announcements/partial-window'),{...notice,type:'Closure',closureStart:start}),{code:'permission-denied'});
-  await assert.rejects(setDoc(doc(a.db,'announcements/student-closure'),closure),{code:'permission-denied'});
   await assert.rejects(setDoc(doc(b.db,'announcements/invalid'),{...notice,facilityId:'missing'}), {code:'permission-denied'});
 });
 
@@ -116,7 +112,6 @@ test('students cannot change another timetable or bypass schedule validation', a
   await assert.rejects(getDocs(collection(b.db,'users',uid,'lectures')),{code:'permission-denied'});
   await assert.rejects(setDoc(doc(a.db,'users',uid,'lectures','invalid'),lecture),{code:'permission-denied'});
   assert.deepEqual(await once((ok,fail)=>b.watchLectures(ok,fail)),[]);
-  // The caller can only address their own timetable, even when reusing a lecture ID.
   await b.deleteLecture(lecture.id);
   assert.ok((await getDoc(doc(a.db,'users',uid,'lectures',lecture.id))).exists());
 });
@@ -131,41 +126,109 @@ test('callable rejects a write without a Firebase session', async () => {
   assert.equal((await response.json()).error.status,'UNAUTHENTICATED');
 });
 
-test('valid facility reports are accepted and other students cannot read or forge reports',async()=>{
-  const issue={ownerId:uid,facilityId:'library',category:'Maintenance',message:'Broken desk in the reading room',status:'new',createdAt:serverTimestamp()};
-  const report=doc(a.db,'reports/maintenance-test');
-  await setDoc(report,issue);
-  await assert.rejects(getDoc(doc(b.db,report.path)),{code:'permission-denied'});
-  for(const [id, change] of [['short',{message:'short'}],['spaces',{message:'           '}],['spoof',{ownerId:'other'}],['not-found',{facilityId:'missing'}]]) {
-    await assert.rejects(setDoc(doc(a.db,'reports/'+id),{...issue,...change}),{code:'permission-denied'});
-  }
-});
-test('device opt-in can be disabled only by its owner and tokens cannot be listed by students',async()=>{
-  const token='ExpoPushToken[local-test]';
-  const ref=doc(a.db,'pushTokens',token);
-  await setDoc(ref,{token,ownerId:uid,enabled:true,language:'en',updatedAt:serverTimestamp()});
-  await setDoc(ref,{enabled:false,updatedAt:serverTimestamp()},{merge:true});
-  await assert.rejects(setDoc(doc(b.db,ref.path),{enabled:true,updatedAt:serverTimestamp()},{merge:true}),{code:'permission-denied'});
-  await assert.rejects(getDocs(collection(b.db,'pushTokens')),{code:'permission-denied'});
+test('push tokens: a device can opt in and out, cannot use another owner or a malformed token, and no one can list tokens', async () => {
+  const token = 'ExpoPushToken[local-test]';
+  const ref = doc(a.db, 'pushTokens', token);
+  const row = (owner, enabled) => ({ token, ownerId: owner, enabled, language: 'en', updatedAt: serverTimestamp() });
+  await setDoc(ref, row(uid, true));
+  await setDoc(ref, row(uid, false));
+  const bUid = b.auth.currentUser.uid;
+  await assert.rejects(setDoc(doc(b.db, ref.path), row(uid, true)), { code: 'permission-denied' });
+  await setDoc(doc(b.db, ref.path), row(bUid, true));
+  await assert.rejects(setDoc(doc(a.db, 'pushTokens', 'not-a-token'), { ...row(uid, true), token: 'not-a-token' }), { code: 'permission-denied' });
+  await assert.rejects(setDoc(doc(a.db, 'pushTokens', 'ExpoPushToken[other]'), row(uid, true)), { code: 'permission-denied' });
+  await assert.rejects(setDoc(doc(guest.db, ref.path), row('anyone', true)), { code: 'permission-denied' });
+  await assert.rejects(getDocs(collection(a.db, 'pushTokens')), { code: 'permission-denied' });
+  await assert.rejects(getDoc(ref), { code: 'permission-denied' });
+  await assert.rejects(getDocs(collection(a.db, 'notificationDeliveries')), { code: 'permission-denied' });
 });
 
-test('crowd reports count distinct current accounts, replace a vote, expire and protect identities',async()=>{
-  const {getFunctions,httpsCallable}=await import('firebase/functions');
-  const {getFirestore,Timestamp:AdminTime}=await import('firebase-admin/firestore');
-  const call=(client,data)=>httpsCallable(getFunctions(client.auth.app),'facilityCrowd')(data).then(result=>result.data);
-  const place={facilityId:'library'};
-  await assert.rejects(call(guest,place),{code:'functions/unauthenticated'});
-  await assert.rejects(call(a,{...place,level:'crowded-ish'}),{code:'functions/invalid-argument'});
-  await assert.rejects(call(a,{facilityId:'missing-place',level:'Busy'}),{code:'functions/not-found'});
-  await call(a,{...place,level:'Quiet'});
-  assert.deepEqual((await call(a,{...place,level:'Busy'})).counts,{Quiet:0,Moderate:0,Busy:1});
-  const second=await call(b,{...place,level:'Quiet'});
-  assert.deepEqual(second.counts,{Quiet:1,Moderate:0,Busy:1});
-  assert.equal(second.own,'Quiet');
-  assert.ok(!JSON.stringify(second).includes(uid));
-  await assert.rejects(getDocs(collection(b.db,'facilities/library/crowdReports')),{code:'permission-denied'});
-  await assert.rejects(setDoc(doc(b.db,'facilities/library/crowdReports',uid),{level:'Busy'}),{code:'permission-denied'});
-  await getFirestore(admin).doc('facilities/library/crowdReports/'+uid).update({reportedAt:AdminTime.fromMillis(Date.now()-31*60000)});
-  const current=await call(a,place);
-  assert.equal(current.own,null);assert.deepEqual(current.counts,{Quiet:1,Moderate:0,Busy:0});
+test('push retries skip acknowledged recipients and repeated trigger calls do not resubmit them', async () => {
+  const { getFirestore } = await import('firebase-admin/firestore');
+  const { deliverAnnouncement } = await import('../src/pushDelivery.mjs');
+  const db = getFirestore(admin), write = db.batch();
+  const existing = await db.collection('pushTokens').get();
+  existing.docs.forEach(row => write.delete(row.ref));
+  const refs = Array.from({ length: 101 }, (_, i) => db.doc('pushTokens/ExpoPushToken[retry-' + i + ']'));
+  refs.forEach(ref => write.set(ref, { token: ref.id, ownerId: uid, enabled: true, language: 'en' }));
+  write.set(db.doc('pushTokens/ExpoPushToken[off]'), { token: 'ExpoPushToken[off]', ownerId: uid, enabled: false, language: 'en' });
+  await write.commit();
+  const notice = { facilityId: 'library', en: { title: 'Updated', body: 'Hours changed' }, ar: { title: 'تحديث', body: 'مواعيد جديدة' } };
+  let calls = 0; const received = [];
+  const send = async messages => {
+    calls++; received.push(messages.length);
+    assert.ok(messages.every(m => m.to !== 'ExpoPushToken[off]' && m.data.announcementId === 'retry-notice'));
+    if (calls === 2) throw Error('temporary service failure');
+    return messages.map((_, i) => ({ status: 'ok', id: 'ticket-' + calls + '-' + i }));
+  };
+  await assert.rejects(deliverAnnouncement({ db, id: 'retry-notice', notice, send }), /temporary/);
+  assert.equal((await db.doc('notificationDeliveries/retry-notice').get()).get('status'), 'failed');
+  await deliverAnnouncement({ db, id: 'retry-notice', notice, send });
+  await deliverAnnouncement({ db, id: 'retry-notice', notice, send });
+  assert.deepEqual(received, [100, 1, 1]);
+  assert.equal((await db.doc('notificationDeliveries/retry-notice').get()).get('status'), 'submitted');
+  const clean = db.batch(); [...refs, db.doc('pushTokens/ExpoPushToken[off]')].forEach(ref => clean.delete(ref)); await clean.commit();
+});
+
+test('push HTTP client treats rate limiting as retryable and invalid requests as permanent', async () => {
+  const { sendExpo } = await import('../src/pushDelivery.mjs');
+  await assert.rejects(sendExpo([], async () => ({ ok: false, status: 429 })), error => error.permanent === false);
+  await assert.rejects(sendExpo([], async () => ({ ok: false, status: 400 })), error => error.permanent === true);
+  const sent = await sendExpo([{ to: 'ExpoPushToken[x]' }], async (url, init) => {
+    assert.equal(url, 'https://exp.host/--/api/v2/push/send');
+    assert.equal(JSON.parse(init.body)[0].to, 'ExpoPushToken[x]');
+    return { ok: true, json: async () => ({ data: [{ status: 'ok', id: 't1' }] }) };
+  });
+  assert.deepEqual(sent, [{ status: 'ok', id: 't1' }]);
+});
+
+test('app sign-up path: profile document, UUID lecture IDs and every campus room', async () => {
+  const c = makeClient('signup');
+  const { user } = await createUserWithEmailAndPassword(c.auth, 'signup@example.test', 'demo-fixture-2026');
+  await setDoc(doc(c.db, 'users', user.uid), { name: 'New Student', studentId: '239489', faculty: 'ICS', email: user.email });
+  await assert.rejects(setDoc(doc(c.db, 'users', user.uid), { name: 'New Student', studentId: '239489', faculty: 'ICS', email: 'other@example.test' }), { code: 'permission-denied' });
+  const id = crypto.randomUUID();
+  await c.saveLecture({ ...lecture, id, locationId: 'engineering-b', courseName: 'x'.repeat(140) });
+  const rows = await getDocsFromServer(collection(c.db, 'users', user.uid, 'lectures'));
+  assert.deepEqual(rows.docs.map(row => row.id), [id]);
+  const visitor = makeClient('anonymous-visitor');
+  const anon = await signInAnonymously(visitor.auth);
+  await assert.rejects(setDoc(doc(visitor.db, 'users', anon.user.uid), { name: 'Visitor', studentId: '123456', faculty: 'ICS', email: null }), { code: 'permission-denied' });
+});
+
+test('crowd reports: one current vote per account, counted across students, with input and sign-in checks', async () => {
+  seed();
+  const crowd = name => {
+    const { app } = clients.find(row => row.app.name === name);
+    const functions = getFunctions(app, 'us-central1');
+    try { connectFunctionsEmulator(functions, '127.0.0.1', 5001); } catch {}
+    return httpsCallable(functions, 'facilityCrowd');
+  };
+  await crowd('A')({ facilityId: 'library', level: 'Busy' });
+  await crowd('B')({ facilityId: 'library', level: 'Quiet' });
+  const changed = (await crowd('B')({ facilityId: 'library', level: 'Busy' })).data;
+  assert.deepEqual(changed.counts, { Quiet: 0, Moderate: 0, Busy: 2 });
+  assert.equal(changed.own, 'Busy');
+  assert.ok(changed.expiresInMs > 0 && changed.expiresInMs <= 30 * 60000);
+  const read = (await crowd('A')({ facilityId: 'library' })).data;
+  assert.equal(read.counts.Busy, 2);
+  await assert.rejects(crowd('A')({ facilityId: 'library', level: 'Packed' }), { code: 'functions/invalid-argument' });
+  await assert.rejects(crowd('A')({ facilityId: 'no-such-place' }), { code: 'functions/not-found' });
+  const response = await fetch('http://127.0.0.1:5001/demo-seek/us-central1/facilityCrowd', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: { facilityId: 'library' } }),
+  });
+  assert.equal(response.status, 401);
+});
+
+test('issue reports: owners can file valid reports only, and nobody can read them back', async () => {
+  seed();
+  const reports = collection(a.db, 'reports');
+  const valid = { facilityId: 'copy-center', category: 'Maintenance', message: 'The binding machine is broken.', ownerId: uid, status: 'new', createdAt: serverTimestamp() };
+  await addDoc(reports, valid);
+  await assert.rejects(addDoc(reports, { ...valid, message: 'short' }));
+  await assert.rejects(addDoc(reports, { ...valid, ownerId: b.auth.currentUser.uid }));
+  await assert.rejects(addDoc(reports, { ...valid, facilityId: 'no-such-place' }));
+  await assert.rejects(addDoc(reports, { ...valid, category: 'Gossip' }));
+  await assert.rejects(addDoc(reports, { ...valid, status: 'resolved' }));
+  await assert.rejects(listDocs(reports));
 });

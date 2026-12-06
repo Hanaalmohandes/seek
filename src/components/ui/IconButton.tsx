@@ -1,6 +1,5 @@
-// Shared round icon button (back, close).
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Pressable } from 'react-native';
+import { LinkPressable, type LinkPressableProps } from './LinkPressable';
 
 import { colors } from '@/theme/tokens';
 
@@ -8,15 +7,19 @@ type Variant = 'outline' | 'filled';
 
 type Props = {
   icon: keyof typeof Ionicons.glyphMap;
-  label: string; // read by screen readers
-  onPress: () => void;
+  label: string;
+  onPress?: LinkPressableProps['onPress'];
+  onClick?: LinkPressableProps['onClick'];
+  href?: string;
   variant?: Variant;
 };
 
-export function IconButton({ icon, label, onPress, variant = 'outline' }: Props) {
+export function IconButton({ icon, label, onPress, onClick, href, variant = 'outline' }: Props) {
   return (
-    <Pressable
+    <LinkPressable
       onPress={onPress}
+      onClick={onClick}
+      href={href}
       accessibilityRole="button"
       accessibilityLabel={label}
       hitSlop={8}
@@ -24,6 +27,6 @@ export function IconButton({ icon, label, onPress, variant = 'outline' }: Props)
         variant === 'outline' ? 'border border-line bg-surface' : 'bg-ground'
       }`}>
       <Ionicons name={icon} size={20} color={colors.navy} />
-    </Pressable>
+    </LinkPressable>
   );
 }

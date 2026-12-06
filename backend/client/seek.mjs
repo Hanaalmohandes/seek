@@ -1,4 +1,3 @@
-// Copy into the Expo app when wiring providers. Uses the modular Firebase JS SDK.
 import { getAuth, connectAuthEmulator } from 'firebase/auth';
 import { getFirestore, connectFirestoreEmulator, collection, doc, getDoc, setDoc,
   query, where, orderBy, onSnapshot } from 'firebase/firestore';

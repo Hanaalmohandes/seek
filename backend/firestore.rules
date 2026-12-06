@@ -11,6 +11,14 @@ service cloud.firestore {
       return value is map && value.keys().hasOnly(['title', 'body'])
           && text(value.title, 140) && text(value.body, 2000);
     }
+    function validToken(token) {
+      return request.resource.data.keys().hasOnly(['token','ownerId','enabled','language','updatedAt'])
+        && request.resource.data.token == token && token.size() < 256
+        && token.matches('(Expo|Exponent)PushToken\\[[-a-zA-Z0-9_]+\\]')
+        && request.resource.data.enabled is bool
+        && request.resource.data.language in ['en','ar']
+        && request.resource.data.updatedAt == request.time;
+    }
     match /users/{uid} {
       allow get: if owns(uid);
       allow create, update: if owns(uid)
@@ -24,22 +32,24 @@ service cloud.firestore {
             request.resource.data.photoPath == 'profilePhotos/' + uid + '/avatar');
       match /lectures/{id} {
         allow read: if owns(uid);
-        // Mutations go through the callable so overlap checks also run for concurrent clients.
       }
     }
     match /facilities/{id} {
       allow read: if signedIn();
       allow create, update: if maintainer() && request.resource.data.keys().hasOnly(
         ['name','category','building','locationId','description','hours','services','amenities'])
+        && request.resource.data.get('amenities', []) is list
+        && request.resource.data.get('amenities', []).hasOnly(['Quiet','Power sockets','Wi-Fi','Group tables'])
         && text(request.resource.data.name, 120)
         && text(request.resource.data.building, 100)
         && text(request.resource.data.locationId, 96)
         && text(request.resource.data.description, 800)
-        && request.resource.data.get('amenities', []) is list
-        && request.resource.data.get('amenities', []).hasOnly(['Quiet','Power sockets','Wi-Fi','Group tables'])
         && text(request.resource.data.hours, 160)
         && request.resource.data.category in ['Library','Cafeteria','Clinic','Labs','Services']
         && request.resource.data.services is list && request.resource.data.services.size() <= 50;
+      match /crowdReports/{uid} {
+        allow read, write: if false;
+      }
     }
     match /announcements/{id} {
       allow read: if signedIn();
@@ -68,20 +78,12 @@ service cloud.firestore {
         && request.resource.data.status == 'new' && request.resource.data.createdAt == request.time;
       allow read, update, delete: if false;
     }
-    match /pushTokens/{id} {
-      allow create: if signedIn() && validToken() && request.resource.data.ownerId == request.auth.uid;
-      allow update: if signedIn() && validToken() && resource.data.ownerId == request.auth.uid
-        && request.resource.data.ownerId == resource.data.ownerId && request.resource.data.token == resource.data.token;
-      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
-      allow read: if false;
-      function validToken() {
-        return request.resource.data.keys().hasOnly(['token','ownerId','enabled','language','updatedAt'])
-          && request.resource.data.token is string && request.resource.data.token.size() < 256
-          && id == request.resource.data.token
-          && request.resource.data.token.matches('(Expo|Exponent)PushToken\\[[-a-zA-Z0-9_]+\\]')
-          && request.resource.data.ownerId is string && request.resource.data.enabled is bool
-          && request.resource.data.language in ['en','ar'] && request.resource.data.updatedAt == request.time;
-      }
+    match /pushTokens/{token} {
+      allow create, update: if signedIn() && validToken(token) && request.resource.data.ownerId == request.auth.uid;
+      allow read, delete: if false;
+    }
+    match /notificationDeliveries/{id=**} {
+      allow read, write: if false;
     }
   }
 }

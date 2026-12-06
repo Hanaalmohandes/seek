@@ -24,7 +24,7 @@ export function normalizeLecture(data) {
   if (![null, 5, 10, 15, 30, 60].includes(reminderMinutes)) invalid('Choose a supported reminder interval.');
   return {
     courseCode: boundedText(data.courseCode, 32, 'course code'),
-    courseName: boundedText(data.courseName, 120, 'course name'),
+    courseName: boundedText(data.courseName, 140, 'course name'),
     room: boundedText(data.room, 100, 'room'),
     lecturer: boundedText(data.lecturer ?? '', 120, 'lecturer', true),
     type, day, start, end, locationId, reminderMinutes,
@@ -41,7 +41,6 @@ export async function changeLecture(db, uid, input) {
   const item = lectures.doc(id);
   const lock = user.collection('internal').doc('schedule');
   await db.runTransaction(async tx => {
-    // A fixed document serializes even two first inserts into an empty timetable.
     const version = await tx.get(lock);
     const existing = await tx.get(item);
     if (next) {

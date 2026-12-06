@@ -4,12 +4,11 @@ Maya Mohamed Abouzied · 239793 · Facilities, Facility Details and Announcement
 
 ## Run on your Mac
 
-1. Unzip the download. In VS Code, choose **File → Open Folder** and open **Seek_Maya_Phase2**. You should see `start.sh`, `seek` and `backend` together.
-2. If Hana’s app is running, press **Control+C** in its terminal so this copy can use the same ports. Choose **Terminal → New Terminal** in the Maya project.
-3. Run the following in that terminal. The first line uses the environment you already created for Seek.
+1. Open the Seek repository folder in VS Code. Maya’s facilities work is merged into the main app, so there is no separate copy to open.
+2. If another Seek launcher is running, press **Control+C** in its terminal so this one can use the same ports.
+3. Run the following in a terminal at the repository root.
 
    ```sh
-   conda activate seek-hana
    bash start.sh
    ```
 
@@ -23,12 +22,12 @@ The first launch downloads packages and Firebase emulator components. The launch
 | Feature | Try it |
 | --- | --- |
 | Open now | On Facilities, tap **Open now**. Status uses Cairo time. In the last 30 minutes before closing it shows the time left. The Engineering Labs entry has scheduled sessions and stays out of the open-only results. |
-| Before my next lecture | Open **Copy Center → Can I fit this in?**. Choose a starting gate or building, a service and a visit duration. **Try Sunday at 10:35** uses the existing sample timetable to make the demo reproducible after hours. Compare 5 minutes with 30 minutes. **Now** uses the current campus time. |
+| Before my next lecture | Open **Copy Center → Can I fit this in?**. Choose a service, a visit duration and your own walking times there and on to class. **Try Sunday at 10:35** checks your own Sunday timetable, so the demo works after hours. Compare 5 minutes with 30 minutes. **Now** uses the current campus time. |
 | How busy is it? | Open a facility and tap **Quiet**, **Moderate** or **Busy**. Change the vote and check that the count stays at one. Open the same facility in a private browser window for a second anonymous session. Each account contributes one current vote per facility. Reports stop counting after 30 minutes. |
 | Find a study spot | Tap **Find a study spot → Wi-Fi → Group tables**. The sample SLC Study Lounge matches both. Choose **Quiet** and **Wi-Fi** instead to find the University Library. Study, opening, category and text filters can be combined. |
 | Open alternatives | Open the Copy Center after its sample closing time. **Open alternatives** links to the SLC Study Lounge for **Printing**. A timed whole-facility closure also shows open matches on its announcement. |
 
-All six seed facilities use illustrative information. The lounge’s round-the-clock hours, amenities and services are demo data. Walking estimates cover the campus paths between entrances.
+All six seed facilities use illustrative information. The lounge’s round-the-clock hours, amenities and services are demo data. Seek has no measured walking times, so the planner uses the walking times you enter.
 
 To test a closure during opening hours, use the local emulator’s Firestore tab. Add a document to **announcements** with **facilityId** set to `copy-center`, **type** to `Closure`, **notify** to false, and **date** as a timestamp. Add English and Arabic **en** and **ar** maps, each containing a title and body string. Set the **closureStart** timestamp before now and **closureEnd** after now. The Copy Center disappears from open-only results and its announcement offers the alternative. Remove just this test notice to restore the normal schedule. A notice about one seating area closing can omit this window.
 
@@ -53,11 +52,11 @@ Open **evidence/requirements.md** for the requirement-by-requirement status, **e
 
 The local web demo works without a cloud account. A phone uses its own Firebase client configuration and an installed Expo development build. The following steps apply to a staging project the team owns.
 
-1. Create a Firestore database and enable **Anonymous** sign-in. Use the team's web app configuration for the six `EXPO_PUBLIC_FIREBASE_*` values. From `seek`, copy `.env.example` to `.env.local`, set `EXPO_PUBLIC_DATA_MODE=firebase`, and leave `EXPO_PUBLIC_SEEK_EMULATOR_HOST` unset. Register the app identifiers in `app.config.ts` for the chosen variant.
+1. Create a Firestore database and enable **Anonymous** sign-in. Use the team's web app configuration for the six `EXPO_PUBLIC_FIREBASE_*` values. From the repository root, copy `.env.example` to `.env` and leave `EXPO_PUBLIC_SEEK_EMULATOR_HOST` unset. Register the app identifiers in `app.config.ts` for the chosen variant.
 2. Use the project owner’s normal Firebase deployment workflow for the rules and Functions in `backend/`. The Expo sender is `notifyFacilityDevices`. Deploy the `facilityCrowd` callable to us-central1 along with the updated Firestore rules to enable crowd reports on staging. The local starter and seed script always target the emulator. For the staging demo, create facilities and bilingual notices using the field names in `backend/seed/campus-samples.json`, store notice dates as Firestore **Timestamp**, and set historical records to `notify: false`. Review regional settings and any billing requirement before deployment.
 3. For live Google map tiles, enable the **Maps SDK for Android** or **Maps SDK for iOS** for the staging project, restrict the key to the installed app, and provide the corresponding `GOOGLE_MAPS_ANDROID_KEY` or `GOOGLE_MAPS_IOS_KEY` at build time. For web, enable the **Maps Embed API**, use a browser-referrer-restricted key in `EXPO_PUBLIC_GOOGLE_MAPS_EMBED_KEY`, and restart Expo. On Facility Details, open **View campus on Google Maps**. Confirm a tile and campus marker load for the chosen target.
-4. For push notifications, link the project to the team’s EAS project, supply `EXPO_PUBLIC_EAS_PROJECT_ID`, and configure the platform’s push credentials through EAS. On Android, supply your matching `google-services.json` file through `GOOGLE_SERVICES_JSON` at build time; on iOS configure APNs for this app. Provide environment values to the selected EAS build environment as well as to the local development server. Keep service-account and signing credentials outside the archive.
-5. From `seek` build and install a development client on a physical phone (`npx eas-cli build --profile development --platform android` or `ios`). Start the dev server with `npx expo start --dev-client`. Connect the phone and Mac to the same network, then open the development build. A local laptop URL using 127.0.0.1 points to the phone itself when opened on the phone.
+4. For push notifications, link the project to the team’s EAS project, supply `EAS_PROJECT_ID`, and configure the platform’s push credentials through EAS. On Android, supply your matching `google-services.json` file through `GOOGLE_SERVICES_JSON` at build time; on iOS configure APNs for this app. Provide environment values to the selected EAS build environment as well as to the local development server. Keep service-account and signing credentials outside the archive.
+5. From the repository root, build and install a development client on a physical phone (`npx eas-cli build --profile development --platform android` or `ios`). Start the dev server with `npx expo start --dev-client`. Connect the phone and Mac to the same network, then open the development build. A local laptop URL using 127.0.0.1 points to the phone itself when opened on the phone.
 6. On the installed phone, enable announcement alerts. Create a **new** bilingual announcement referencing an existing facility, set its date to the current time and `notify: true`. Record the publish time, actual arrival time, permission state and device. Tap the alert to open the notice. Test opt-out and record the observed one-minute result. A server acceptance ticket alone does not demonstrate arrival. Also test location with permissions both allowed and denied.
 
 Reference setup guides: [Expo push setup](https://docs.expo.dev/push-notifications/push-notifications-setup/) · [Google Maps Embed](https://developers.google.com/maps/documentation/embed/embedding-map).

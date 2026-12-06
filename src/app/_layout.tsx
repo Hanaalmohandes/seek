@@ -11,17 +11,17 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 
-import { LocationsProvider } from '@/features/campus/hooks/useLocations';
+import { AuthProvider, useAuth } from '@/features/auth';
+import { CatalogProvider, useAnnouncementTaps } from '@/features/facilities';
+import { LocationsProvider } from '@/features/campus';
+import { PersonalHubProvider } from '@/features/personal-hub';
+import { ScheduleProvider } from '@/features/schedule';
 import { colors } from '@/theme/tokens';
 
 export { ErrorBoundary } from 'expo-router';
 
 SplashScreen.preventAutoHideAsync();
 
-// Root stack (RootStackParamList in @/navigation/types), wrapped in the feature's provider.
-// Navigators are chosen by movement: tabs for the equal areas (Map, Search),
-// stack screens for drilling down into one building or place (building/[id], directions/[id]).
-// Expo Router creates the NavigationContainer, so we don't add one.
 export default function RootLayout() {
   const [fontsLoaded, fontError] = useFonts({
     Overpass_400Regular,
@@ -29,23 +29,54 @@ export default function RootLayout() {
     Overpass_800ExtraBold,
   });
 
-  useEffect(() => {
-    if (fontsLoaded || fontError) SplashScreen.hideAsync();
-  }, [fontsLoaded, fontError]);
-
-  // If the fonts fail to load the app still opens with the system font.
   if (!fontsLoaded && !fontError) return null;
 
   return (
-    <LocationsProvider>
-      <StatusBar style="dark" />
-      <Stack screenOptions={{ contentStyle: { backgroundColor: colors.paper } }}>
+    <AuthProvider>
+      <CatalogProvider>
+        <LocationsProvider>
+          <PersonalHubProvider>
+            <ScheduleProvider>
+              <StatusBar style="dark" />
+              <AppStack />
+            </ScheduleProvider>
+          </PersonalHubProvider>
+        </LocationsProvider>
+      </CatalogProvider>
+    </AuthProvider>
+  );
+}
+
+function AppStack() {
+  const { status } = useAuth();
+  const ready = status !== 'loading';
+  useAnnouncementTaps(ready && status !== 'signedOut');
+
+  useEffect(() => {
+    if (ready) SplashScreen.hideAsync();
+  }, [ready]);
+
+  if (!ready) return null;
+
+  return (
+    <Stack screenOptions={{ contentStyle: { backgroundColor: colors.paper } }}>
+      <Stack.Protected guard={status === 'signedOut'}>
+        <Stack.Screen name="login" options={{ headerShown: false }} />
+        <Stack.Screen name="sign-up" options={{ headerShown: false }} />
+      </Stack.Protected>
+      <Stack.Protected guard={status !== 'signedOut'}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="search" options={{ headerShown: false }} />
         <Stack.Screen name="building/[id]" options={{ headerShown: false }} />
         <Stack.Screen name="directions/[id]" options={{ headerShown: false }} />
         <Stack.Screen name="facility/[id]" options={{ headerShown: false }} />
         <Stack.Screen name="announcements" options={{ headerShown: false }} />
-      </Stack>
-    </LocationsProvider>
+        <Stack.Screen name="saved-routes" options={{ headerShown: false }} />
+        <Stack.Screen name="calendar-connect" options={{ headerShown: false }} />
+        <Stack.Screen name="favorites" options={{ headerShown: false }} />
+        <Stack.Screen name="lecture/[id]" options={{ headerShown: false }} />
+        <Stack.Screen name="lecture/edit" options={{ headerShown: false, presentation: 'modal' }} />
+      </Stack.Protected>
+    </Stack>
   );
 }

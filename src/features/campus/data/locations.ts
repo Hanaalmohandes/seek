@@ -1,15 +1,10 @@
 import type { CampusLocation, LocationType } from '../types';
 
-// BUE places, from the official campus map and the university's list of buildings.
-// Floors aren't recorded yet (floor: null) — add them when you know them.
-// Wind Tunnel Lab, Student Union and Copy Center positions come from Google Maps.
-// latitude/longitude: BUE campus centre from Google Maps (used by Google Maps in Phase 2).
-const LAT = 30.1187069;
-const LNG = 31.6104406;
-
-type Place = Omit<CampusLocation, 'latitude' | 'longitude' | 'floor'> & { floor?: number | null };
+type Place = Omit<CampusLocation, 'latitude' | 'longitude' | 'floor' | 'buildingVerified'> & { floor?: number | null };
 
 const PLACES: Place[] = [
+  { id: 'engineering-b', name: 'Faculty of Engineering (Building B)', type: 'faculty', buildingId: 'B', detail: 'University Estates and Facilities directory' },
+  { id: 'art-design-10', name: 'Faculty of Art and Design (Building 10)', type: 'faculty', buildingId: '10', detail: 'University Estates and Facilities directory' },
   { id: 'nursing', name: 'Faculty of Nursing', type: 'faculty', buildingId: '17', detail: 'Building 17' },
   { id: 'clinical-rooms', name: 'Clinical Examination Rooms', type: 'lab', buildingId: '17', detail: 'Faculty of Nursing' },
   { id: 'buses', name: 'Buses Area', type: 'facility', buildingId: 'BUS', detail: 'University buses, near Gate 5' },
@@ -18,7 +13,7 @@ const PLACES: Place[] = [
   { id: 'eee', name: 'Faculty of E.E.E', type: 'faculty', buildingId: '15', detail: 'Energy and Environmental Engineering' },
   { id: 'mass-comm', name: 'Faculty of Mass Communication', type: 'faculty', buildingId: '13', detail: 'CMM, Building 13' },
   { id: 'media-studios', name: 'Media Studios', type: 'lab', buildingId: '13', detail: 'Faculty of Mass Communication' },
-  { id: 'arts-humanities', name: 'Faculty of Arts and Humanities', type: 'faculty', buildingId: '13', detail: 'Building 13' },
+  { id: 'arts-humanities', name: 'Faculty of Arts and Humanities', type: 'faculty', buildingId: 'E', detail: 'Extension E; entrance needs confirmation' },
   { id: 'pharmacy', name: 'Faculty of Pharmacy', type: 'faculty', buildingId: '11', detail: 'Building 11' },
   { id: 'pharmacy-clinic', name: 'Pharmacy Clinic', type: 'facility', buildingId: '11', detail: 'Faculty of Pharmacy' },
   { id: 'pharma-labs', name: 'Pharmaceutical Labs', type: 'lab', buildingId: '11', detail: 'Faculty of Pharmacy' },
@@ -35,25 +30,25 @@ const PLACES: Place[] = [
   { id: 'dentistry', name: 'Faculty of Dentistry', type: 'faculty', buildingId: '12', detail: 'Building 12' },
   { id: 'dental-hospital', name: 'Dental Hospital', type: 'facility', buildingId: '12', detail: 'Faculty of Dentistry' },
   { id: 'dental-labs', name: 'Dental Laboratories', type: 'lab', buildingId: '12', detail: 'Faculty of Dentistry' },
-  { id: 'slc', name: 'SLC Building', type: 'facility', buildingId: '10', detail: 'Building 10' },
+  { id: 'slc', name: 'Student Learning Centre (location unverified)', type: 'facility', buildingId: '10', detail: 'Building assignment needs confirmation' },
   { id: 'art-design', name: 'Faculty of Arts and Design', type: 'faculty', buildingId: '20', detail: 'Opposite the Buses Area' },
   { id: 'ics', name: 'Faculty of ICS', type: 'faculty', buildingId: 'H', detail: 'Informatics and Computer Science' },
-  { id: 'it-offices', name: 'IT Offices', type: 'office', buildingId: 'B', detail: 'Accounts, Wi-Fi and technical help' },
+  { id: 'it-offices', name: 'IT support (location unverified)', type: 'office', buildingId: 'B', detail: 'Ask university support for the current office location' },
   { id: 'auditorium', name: 'Auditorium', type: 'facility', buildingId: 'C', detail: 'Building C' },
   { id: 'open-air-theatre', name: 'Open-Air Theatre', type: 'facility', buildingId: 'C', detail: 'Next to the Auditorium' },
   { id: 'top-management', name: 'Top Management', type: 'office', buildingId: 'C', detail: 'University leadership offices' },
   { id: 'admission', name: 'Admission Building', type: 'office', buildingId: 'E', detail: 'Applications and enrolment' },
-  { id: 'english-dept', name: 'English Department', type: 'faculty', buildingId: 'D', detail: 'Building D' },
+  { id: 'english-dept', name: 'Continuing Education and Classrooms', type: 'faculty', buildingId: 'D', detail: 'School of Continuing Education, Building D' },
 ];
+
+const directoryMatches = new Set(['nursing','eee','mass-comm','arts-humanities','pharmacy','baeps','engineering','engineering-b','law','dentistry','art-design','art-design-10','ics','admission','english-dept']);
 
 export const LOCATIONS: CampusLocation[] = PLACES.map((p) => ({
   ...p,
   floor: p.floor ?? null,
-  latitude: LAT,
-  longitude: LNG,
+  buildingVerified: directoryMatches.has(p.id),
 }));
 
-// How each type is named and drawn across the app.
 export const TYPE_META: Record<LocationType, { label: string; icon: string }> = {
   faculty: { label: 'Faculties', icon: 'school-outline' },
   lab: { label: 'Labs & studios', icon: 'flask-outline' },
@@ -63,7 +58,6 @@ export const TYPE_META: Record<LocationType, { label: string; icon: string }> = 
 
 export const LOCATION_TYPES = Object.keys(TYPE_META) as LocationType[];
 
-/** "ground floor", "floor 2", or null when the floor isn't known. */
 export function floorLabel(floor: number | null) {
   if (floor === null) return null;
   if (floor === 0) return 'ground floor';

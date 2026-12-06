@@ -1,5 +1,3 @@
-// App config with three variants. APP_VARIANT is set per build profile in eas.json.
-// Each variant gets its own name and bundle id, so dev, staging and production can be installed side by side.
 import type { ExpoConfig } from 'expo/config';
 
 const variant = process.env.APP_VARIANT ?? 'development';
@@ -28,8 +26,19 @@ export default <ExpoConfig>{
     predictiveBackGestureEnabled: false,
   },
   web: { bundler: 'metro', output: 'single', favicon: './assets/images/favicon.png' },
+  extra: { eas: { projectId: process.env.EAS_PROJECT_ID || undefined }, androidMapsConfigured: Boolean(process.env.GOOGLE_MAPS_ANDROID_KEY), iosMapsConfigured: Boolean(process.env.GOOGLE_MAPS_IOS_KEY) },
   plugins: [
+    ['react-native-maps', { androidGoogleMapsApiKey: process.env.GOOGLE_MAPS_ANDROID_KEY, iosGoogleMapsApiKey: process.env.GOOGLE_MAPS_IOS_KEY }],
+    ['expo-location', { locationWhenInUsePermission: 'Allow Seek to find your starting point for walking directions.' }],
+    ['expo-camera', { cameraPermission: 'Allow Seek to scan a campus starting point.', microphonePermission: false, recordAudioAndroid: false }],
     'expo-router',
+    'expo-notifications',
+    ...(process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID ? [['@react-native-google-signin/google-signin', { iosUrlScheme: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID.split('.').reverse().join('.') }]] : []),
+    ['expo-image-picker', {
+      photosPermission: 'Allow Seek to choose your profile photo.',
+      cameraPermission: 'Allow Seek to scan a campus sign or take your profile photo.',
+      microphonePermission: false,
+    }],
     [
       'expo-splash-screen',
       { image: './assets/images/splash-icon.png', resizeMode: 'contain', backgroundColor: '#ffffff' },

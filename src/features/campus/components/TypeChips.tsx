@@ -1,4 +1,3 @@
-// Horizontal filter: All, Faculties, Labs & studios, Facilities, Offices.
 import type Ionicons from '@expo/vector-icons/Ionicons';
 import { ScrollView } from 'react-native';
 
@@ -22,6 +21,7 @@ export function TypeChips({ value, onChange }: Props) {
           label={type ? TYPE_META[type].label : 'All'}
           icon={type ? (TYPE_META[type].icon as keyof typeof Ionicons.glyphMap) : undefined}
           selected={value === type}
+          tone="navy"
           onPress={() => onChange(type)}
         />
       ))}
