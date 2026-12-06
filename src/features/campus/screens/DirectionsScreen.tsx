@@ -8,6 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppButton } from '@/components/ui/AppButton';
 import { Chip } from '@/components/ui/Chip';
 import { IconButton } from '@/components/ui/IconButton';
+import { usePersonalHub } from '@/features/personal-hub/hooks/usePersonalHub';
 import { routes, type DirectionsParams } from '@/navigation/types';
 import { colors } from '@/theme/tokens';
 
@@ -26,6 +27,7 @@ export default function DirectionsScreen() {
   const insets = useSafeAreaInsets();
   const { id, from } = useLocalSearchParams<DirectionsParams>();
   const { getLocation, getBuilding, scannedStartId } = useLocations();
+  const { favoriteIds, toggleFavorite, savingFavorites, favoritesError } = usePersonalHub();
   const startId = from && (from === 'gps' || START_POINTS.some(s => s.id === from)) ? from : scannedStartId ?? 'gate-1';
 
   const changeStart = useCallback((id: string) => {
@@ -86,7 +88,15 @@ export default function DirectionsScreen() {
               {room ? building.title + ' · Building entrance preview; indoor room not surveyed' : place ? whereIs(place, building) : building.description}
             </Text>
           </View>
+          {place && !room && (
+            <IconButton
+              icon={favoriteIds.includes(place.id) ? 'bookmark' : 'bookmark-outline'}
+              label={favoriteIds.includes(place.id) ? 'Remove ' + place.name + ' from favourites' : 'Add ' + place.name + ' to favourites'}
+              onPress={() => { if (!savingFavorites) void toggleFavorite(place.id); }}
+            />
+          )}
         </View>
+        {!!favoritesError && <Text accessibilityLiveRegion="polite" className="font-body text-sm text-red-700">{favoritesError}</Text>}
         <View className="gap-2">
           <Text className="font-semibold text-sm text-slate">{start ? 'Starting from ' + start.label : 'Starting from current location'}</Text>
           <ScanStartButton onPicked={changeStart} />

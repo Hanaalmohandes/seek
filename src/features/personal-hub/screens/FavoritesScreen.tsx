@@ -4,7 +4,8 @@ import { router } from 'expo-router';
 import { routes } from '@/navigation/types';
 import { fonts } from '@/theme/tokens';
 import { C, Screen, Header, Card, SectionTitle } from '../components/HubUI';
-import { PLACES } from '../data/places';
+import { PLACES, placeFor } from '../data/places';
+import { useAuth } from '@/features/auth';
 import type { CampusPlace } from '../types';
 import { usePersonalHub } from '../hooks/usePersonalHub';
 
@@ -12,7 +13,8 @@ export default function FavoritesScreen() {
   const { favoriteIds, loading, loadError, favoritesError, savingFavorites: saving, toggleFavorite, reload } = usePersonalHub();
   const error = loadError || favoritesError;
 
-  const saved = PLACES.filter(place => favoriteIds.includes(place.id));
+  const { account } = useAuth();
+  const saved = favoriteIds.flatMap(id => { const place = placeFor(id); return place ? [place] : []; });
   return (
     <View style={s.page}>
       <Screen back>
@@ -21,7 +23,7 @@ export default function FavoritesScreen() {
           <View style={s.summaryIcon}><Ionicons name="bookmark" size={20} color={C.navy} /></View>
           <View style={{ flex: 1 }}>
             <Text style={s.summaryTitle}>{loading ? 'Loading saved places…' : loadError ? 'Saved places unavailable' : `${favoriteIds.length} saved ${favoriteIds.length === 1 ? 'place' : 'places'}`}</Text>
-            <Text style={s.summaryText}>Pinned locations are saved on this device.</Text>
+            <Text style={s.summaryText}>{account ? 'Pinned locations are saved to your account.' : 'Pinned locations are saved on this device.'}</Text>
           </View>
         </View>
 
@@ -32,7 +34,7 @@ export default function FavoritesScreen() {
           <Card style={s.empty}>
             <View style={s.emptyIcon}><Ionicons name="bookmark-outline" size={28} color={C.navy} /></View>
             <Text style={s.emptyTitle}>No favorites yet</Text>
-            <Text style={s.emptyText}>Pin a campus location below and it will appear here.</Text>
+            <Text style={s.emptyText}>Pin a place below, or tap the bookmark on any location’s page.</Text>
           </Card>
         ) : saved.map(place => (
           <PlaceCard key={place.id} place={place} pinned disabled={saving} onToggle={() => void toggleFavorite(place.id)} />

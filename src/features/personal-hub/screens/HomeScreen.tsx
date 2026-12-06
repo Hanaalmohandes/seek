@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -13,17 +14,23 @@ import { usePersonalHub } from '../hooks/usePersonalHub';
 export default function HomeScreen() {
   const { lecturesOn, loading: scheduleLoading, error: scheduleError } = useSchedule();
   const { announcements } = useCatalog();
-  const { profile, favoriteIds, loading, loadError, reload } = usePersonalHub();
+  const { profile, preferences, favoriteIds, loading, loadError, reload } = usePersonalHub();
   const name = profile.name;
   const savedCount = favoriteIds.length;
 
-  const now = new Date();
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
   const day = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][now.getDay()];
   const lectures = day === 'fri' || day === 'sat' ? [] : lecturesOn(day as Day);
   const time = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
   const next = lectures.find(lecture => lecture.end > time);
   const greeting = now.getHours() < 12 ? 'Good morning' : now.getHours() < 18 ? 'Good afternoon' : 'Good evening';
-  const notice = announcements[0];
+  const language = preferences.language;
+  const rtl = language === 'ar' ? { textAlign: 'right' as const, writingDirection: 'rtl' as const } : null;
+  const notice = [...announcements].sort((a, b) => b.date.localeCompare(a.date))[0];
 
   return (
     <Screen>
@@ -87,9 +94,9 @@ export default function HomeScreen() {
       {notice && <Card>
         <View style={common.row}>
           <View style={s.announcementIcon}><Ionicons name="megaphone-outline" size={20} color={C.navy} /></View>
-          <View style={{ flex: 1 }}><Text style={s.announcementTag}>CAMPUS NEWS</Text><Text style={s.announcementTitle}>{notice.en.title}</Text></View>
+          <View style={{ flex: 1 }}><Text style={s.announcementTag}>CAMPUS NEWS</Text><Text style={[s.announcementTitle, rtl]}>{notice[language].title}</Text></View>
         </View>
-        <Text style={s.announcementBody}>{notice.en.body}</Text>
+        <Text style={[s.announcementBody, rtl]}>{notice[language].body}</Text>
       </Card>}
     </Screen>
   );

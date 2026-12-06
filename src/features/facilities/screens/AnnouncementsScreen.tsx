@@ -8,13 +8,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppButton } from '@/components/ui/AppButton';
 import { Card } from '@/components/ui/Card';
 import { Chip } from '@/components/ui/Chip';
+import { usePersonalHub } from '@/features/personal-hub/hooks/usePersonalHub';
 
 
 export default function AnnouncementsScreen() {
   const { facilities, announcements } = useCatalog();
   const params = useLocalSearchParams<{ facilityId?: string }>();
   const insets = useSafeAreaInsets();
-  const [language, setLanguage] = useState<'en' | 'ar'>('en');
+  const { preferences } = usePersonalHub();
+  const [language, setLanguage] = useState<'en' | 'ar'>(preferences.language);
   const [type, setType] = useState('All');
   const [onlyFacility, setOnlyFacility] = useState(Boolean(params.facilityId));
   const notices = announcements.filter(a => (!onlyFacility || a.facilityId === params.facilityId) && (type === 'All' || a.type === type));

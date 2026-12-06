@@ -76,6 +76,16 @@ test('profile is private, uses the Auth email and permits only approved fields',
   await assert.rejects(a.saveProfile({maintainer:true}), {code:'permission-denied'});
 });
 
+test('favourites follow the account and only the owner can read or change them', async () => {
+  const mine = doc(a.db,'users',uid,'hub','favorites');
+  await setDoc(mine, {ids:['library','food-court']});
+  assert.deepEqual((await getDoc(mine)).data().ids, ['library','food-court']);
+  await assert.rejects(getDoc(doc(b.db,'users',uid,'hub','favorites')), {code:'permission-denied'});
+  await assert.rejects(setDoc(doc(b.db,'users',uid,'hub','favorites'), {ids:[]}), {code:'permission-denied'});
+  await assert.rejects(setDoc(mine, {ids:['library'], extra:true}), {code:'permission-denied'});
+  await assert.rejects(setDoc(mine, {ids:'library'}), {code:'permission-denied'});
+});
+
 test('profile-photo upload enforces ownership and accepted image type', async () => {
   const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a7kAAAAASUVORK5CYII=', 'base64');
   const path=await a.uploadAvatar(bytes, 'image/png');

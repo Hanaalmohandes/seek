@@ -6,6 +6,7 @@ import { C, Screen, Header, Card, SectionTitle, PrimaryButton } from '../compone
 import type { Preferences, Profile } from '../types';
 import { usePersonalHub } from '../hooks/usePersonalHub';
 import { useAuth } from '@/features/auth';
+import { validateProfile } from '../services/validation';
 import { fonts } from '@/theme/tokens';
 
 const TIMES = ['10 minutes before', '15 minutes before', '30 minutes before', '1 hour before'];
@@ -51,8 +52,8 @@ function ProfileForm() {
   };
   const openGallery = async () => {
     try {
-      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!permission.granted) {
+      const permission = Platform.OS === 'web' ? null : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (permission && !permission.granted) {
         Alert.alert('Photo permission needed', 'Allow photo library access in your device settings and try again.');
         return;
       }
@@ -61,15 +62,8 @@ function ProfileForm() {
     } catch { Alert.alert('Photo selection failed', 'Could not open your gallery. Please try again.'); }
   };
 
-  const validate = () => {
-    if (profile.name.trim().length < 2) return 'Enter your full name.';
-    if (!/^\d{6,12}$/.test(profile.studentId.trim())) return 'Student ID must contain 6–12 digits.';
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(profile.email.trim())) return 'Enter a valid email address.';
-    if (profile.faculty.trim().length < 2) return 'Enter your faculty.';
-    return null;
-  };
   const save = async () => {
-    const error = validate();
+    const error = validateProfile(profile, Boolean(account));
     if (error) { setFeedback(error); return; }
     try {
       await updateProfile(profile, prefs);
@@ -119,6 +113,14 @@ function ProfileForm() {
             </Pressable>
           ))}
           {!prefs.remindersEnabled && <Text style={s.disabledNote}>Reminders are currently turned off.</Text>}
+          <View style={s.separator} />
+          <Text style={s.fieldLabel}>ANNOUNCEMENT LANGUAGE</Text>
+          {([['en', 'English'], ['ar', 'العربية']] as const).map(([code, label]) => (
+            <Pressable key={code} accessibilityRole="radio" accessibilityState={{ checked: prefs.language === code, disabled: saving }} disabled={saving} onPress={() => setPrefs(p => ({ ...p, language: code }))} style={s.timeOption}>
+              <Text style={[s.timeOptionText, prefs.language === code && s.timeOptionSelected]}>{label}</Text>
+              <View style={[s.radio, prefs.language === code && s.radioSelected]}>{prefs.language === code && <View style={s.radioDot} />}</View>
+            </Pressable>
+          ))}
         </Card>
         <PrimaryButton title={saving ? 'Saving…' : 'Save changes'} onPress={save} disabled={saving} />
         {!!feedback && <Text accessibilityLiveRegion="polite" style={s.footnote}>{feedback}</Text>}
