@@ -1,0 +1,68 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function owns(uid) { return signedIn() && request.auth.uid == uid; }
+    function maintainer() { return signedIn() && request.auth.token.maintainer == true; }
+    function text(value, max) {
+      return value is string && value.size() > 0 && value.size() <= max;
+    }
+    function translated(value) {
+      return value is map && value.keys().hasOnly(['title', 'body'])
+          && text(value.title, 140) && text(value.body, 2000);
+    }
+    function validToken(token) {
+      return request.resource.data.keys().hasOnly(['token','ownerId','enabled','language','updatedAt'])
+        && request.resource.data.token == token && token.size() < 256
+        && token.matches('(Expo|Exponent)PushToken\\[[-a-zA-Z0-9_]+\\]')
+        && request.resource.data.enabled is bool
+        && request.resource.data.language in ['en','ar']
+        && request.resource.data.updatedAt == request.time;
+    }
+    match /users/{uid} {
+      allow get: if owns(uid);
+      allow create, update: if owns(uid)
+        && request.resource.data.keys().hasOnly(['name','studentId','faculty','email','photoPath'])
+        && text(request.resource.data.name, 100)
+        && text(request.resource.data.faculty, 120)
+        && request.resource.data.studentId is string
+        && request.resource.data.studentId.matches('[0-9]{6,12}')
+        && request.resource.data.email == request.auth.token.email
+        && (request.resource.data.get('photoPath', null) == null ||
+            request.resource.data.photoPath == 'profilePhotos/' + uid + '/avatar');
+      match /lectures/{id} {
+        allow read: if owns(uid);
+      }
+    }
+    match /facilities/{id} {
+      allow read: if signedIn();
+      allow create, update: if maintainer() && request.resource.data.keys().hasOnly(
+        ['name','category','building','locationId','description','hours','services'])
+        && text(request.resource.data.name, 120)
+        && text(request.resource.data.building, 100)
+        && text(request.resource.data.locationId, 96)
+        && text(request.resource.data.description, 800)
+        && text(request.resource.data.hours, 160)
+        && request.resource.data.category in ['Library','Cafeteria','Clinic','Labs','Services']
+        && request.resource.data.services is list && request.resource.data.services.size() <= 50;
+    }
+    match /announcements/{id} {
+      allow read: if signedIn();
+      allow create, update: if maintainer() && request.resource.data.keys().hasOnly(
+        ['facilityId','type','en','ar','date','notify'])
+        && text(request.resource.data.facilityId, 96)
+        && exists(/databases/$(database)/documents/facilities/$(request.resource.data.facilityId))
+        && request.resource.data.type in ['Maintenance','Closure','Hours']
+        && translated(request.resource.data.en) && translated(request.resource.data.ar)
+        && request.resource.data.date is timestamp
+        && request.resource.data.notify is bool;
+    }
+    match /pushTokens/{token} {
+      allow create, update: if signedIn() && validToken(token) && request.resource.data.ownerId == request.auth.uid;
+      allow read, delete: if false;
+    }
+    match /notificationDeliveries/{id=**} {
+      allow read, write: if false;
+    }
+  }
+}

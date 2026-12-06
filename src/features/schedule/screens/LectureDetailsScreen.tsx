@@ -30,10 +30,11 @@ function Fact({ icon, label, value }: { icon: keyof typeof Ionicons.glyphMap; la
 export default function LectureDetailsScreen() {
   const insets = useSafeAreaInsets();
   const { id } = useLocalSearchParams<LectureParams>();
-  const { getLecture } = useSchedule();
+  const { getLecture, loading, error, reload } = useSchedule();
   const { getLocation, getBuilding } = useLocations();
   const lecture = getLecture(id);
 
+  if (loading || error) return <View className="flex-1 justify-center gap-3 bg-paper p-5"><Text>{loading ? 'Loading lecture…' : error}</Text>{!!error && <AppButton label="Retry schedule" onPress={reload} />}</View>;
   if (!lecture) {
     return (
       <View style={{ paddingTop: insets.top + 8 }} className="flex-1 bg-paper px-5">
@@ -61,7 +62,7 @@ export default function LectureDetailsScreen() {
       ? null
       : (() => {
           const t = toMinutes(lecture.start) - lecture.reminderMinutes;
-          return formatTime(`${Math.floor(t / 60)}:${t % 60}`);
+          return formatTime(`${Math.floor(((t + 1440) % 1440) / 60)}:${(t + 1440) % 60}`);
         })();
 
   return (
@@ -92,7 +93,7 @@ export default function LectureDetailsScreen() {
         contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}
         contentContainerClassName="gap-5 px-5 pt-6">
         <View className="flex-row gap-3">
-          <Fact icon="person-outline" label="Lecturer" value={lecture.lecturer} />
+          <Fact icon="person-outline" label="Lecturer" value={lecture.lecturer || 'Not specified'} />
           <Fact icon="hourglass-outline" label="Duration" value={`${minutes} min`} />
           <Fact icon="repeat-outline" label="Repeats" value={`Every ${day.short}`} />
         </View>
@@ -131,7 +132,7 @@ export default function LectureDetailsScreen() {
             <View className="flex-1">
               <Text className="font-semibold text-base text-navy">{reminderLabel(lecture.reminderMinutes)}</Text>
               <Text className="font-body text-sm text-slate">
-                {remindAt ? `You’ll get a notification at ${remindAt}` : 'No notification for this class'}
+                {remindAt ? `Reminder time: ${remindAt}` : 'No reminder for this class'}
               </Text>
             </View>
           </Card>

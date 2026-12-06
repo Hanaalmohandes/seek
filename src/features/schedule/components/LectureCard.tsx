@@ -1,6 +1,7 @@
+import { LinkPressable } from '@/components/ui/LinkPressable';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Link } from 'expo-router';
-import { Pressable, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 
 import { routes } from '@/navigation/types';
 import { colors } from '@/theme/tokens';
@@ -13,7 +14,7 @@ import { formatTime } from '../utils/time';
 export function LectureCard({ lecture, now = false }: { lecture: Lecture; now?: boolean }) {
   return (
     <Link href={routes.lecture({ id: lecture.id })} asChild>
-      <Pressable
+      <LinkPressable
         accessibilityRole="button"
         accessibilityLabel={`${lecture.courseName} ${lecture.type}, ${formatTime(lecture.start)}, room ${lecture.room}`}
         className="flex-row gap-3 active:opacity-80">
@@ -57,7 +58,7 @@ export function LectureCard({ lecture, now = false }: { lecture: Lecture; now?: 
             </View>
           </View>
         </View>
-      </Pressable>
+      </LinkPressable>
     </Link>
   );
 }

@@ -1,6 +1,6 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useState } from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import Svg, { Circle, Ellipse, G, Line, Path, Polyline, Rect, Text as SvgText } from 'react-native-svg';
 
 import { Fountain, Gate, Hedge, Lamp, Lawn, LowWall, Plaza, Theatre, Tree } from './MapScenery';
@@ -254,21 +254,27 @@ export function CampusMap({ selectedBuildingId, highlightedBuildingIds, route, o
           <Lamp key={`lamp-${l.y}`} {...l} />
         ))}
 
-        {BUILDINGS.map((b) => (
-          <G key={b.id} onPress={onSelectBuilding ? () => onSelectBuilding(b.id) : undefined} accessibilityLabel={`${b.title}, ${b.description}`}>
-            <BuildingShape b={b} selected={b.id === selectedBuildingId} dimmed={isDimmed(b.id)} />
-          </G>
-        ))}
+        {BUILDINGS.map((b) => {
+          const label = `${b.title}, ${b.description}`;
+          const select = onSelectBuilding ? () => onSelectBuilding(b.id) : undefined;
+          const shape = <BuildingShape b={b} selected={b.id === selectedBuildingId} dimmed={isDimmed(b.id)} />;
+          if (Platform.OS === 'web' && select) {
+            return (
+              <g key={b.id} aria-label={label} role="button" tabIndex={0} onClick={select}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    select();
+                  }
+                }}>
+                {shape}
+              </g>
+            );
+          }
+          return <G key={b.id} accessibilityLabel={label} onPress={select}>{shape}</G>;
+        })}
 
-        {routeString && start && end && (
-          <G>
-            <Polyline points={routeString} fill="none" stroke={C.navy} strokeOpacity={0.18} strokeWidth={11} strokeLinecap="round" strokeLinejoin="round" />
-            <Polyline points={routeString} fill="none" stroke={C.gold} strokeWidth={6} strokeLinecap="round" strokeLinejoin="round" />
-            <Circle cx={start.x} cy={start.y} r={8} fill={C.white} stroke={C.navy} strokeWidth={4} />
-            <Circle cx={end.x} cy={end.y} r={11} fill={C.gold} stroke={C.navy} strokeWidth={4} />
-            <Circle cx={end.x} cy={end.y} r={3.5} fill={C.navy} />
-          </G>
-        )}
+
 
         {GATES.map((g) => (
           <G key={g.nodeId} accessibilityLabel={`Gate ${g.number}`}>
@@ -280,6 +286,22 @@ export function CampusMap({ selectedBuildingId, highlightedBuildingIds, route, o
             )}
           </G>
         ))}
+        {routeString && start && end && (
+          <G>
+            <Polyline points={routeString} fill="none" stroke={C.navy} strokeOpacity={0.18} strokeWidth={11} strokeLinecap="round" strokeLinejoin="round" />
+            <Polyline points={routeString} fill="none" stroke={C.gold} strokeWidth={6} strokeLinecap="round" strokeLinejoin="round" />
+            {route?.slice(1).map((point, index) => {
+              const previous = route[index];
+              if (Math.hypot(point.x - previous.x, point.y - previous.y) < 18) return null;
+              const angle = Math.atan2(point.y - previous.y, point.x - previous.x) * 180 / Math.PI;
+              return <Path key={index} d="M -5 -5 L 0 0 L -5 5" transform={`translate(${(point.x + previous.x) / 2} ${(point.y + previous.y) / 2}) rotate(${angle})`} fill="none" stroke={C.white} strokeWidth={3} strokeLinecap="round" strokeLinejoin="round" />;
+            })}
+            <Circle cx={start.x} cy={start.y} r={12} fill={C.navy} stroke={C.white} strokeWidth={3} />
+            <Circle cx={end.x} cy={end.y} r={11} fill={C.gold} stroke={C.navy} strokeWidth={4} />
+            <SvgText x={start.x} y={start.y + 4} textAnchor="middle" fontSize={12} fontFamily={FONT.heavy} fill={C.white}>A</SvgText>
+            <SvgText x={end.x} y={end.y + 4} textAnchor="middle" fontSize={12} fontFamily={FONT.heavy} fill={C.white}>B</SvgText>
+          </G>
+        )}
       </Svg>
       {scale > 0 && (
         <View pointerEvents="none" style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }}>

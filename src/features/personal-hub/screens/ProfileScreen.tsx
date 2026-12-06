@@ -5,6 +5,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { C, Screen, Header, Card, SectionTitle, PrimaryButton } from '../components/HubUI';
 import type { Preferences, Profile } from '../types';
 import { usePersonalHub } from '../hooks/usePersonalHub';
+import { useAuth } from '@/features/auth';
 import { fonts } from '@/theme/tokens';
 
 const TIMES = ['10 minutes before', '15 minutes before', '30 minutes before', '1 hour before'];
@@ -21,6 +22,8 @@ export default function ProfileScreen() {
 
 function ProfileForm() {
   const { profile: savedProfile, preferences: savedPreferences, savingProfile: saving, updateProfile } = usePersonalHub();
+  const { account, accountsAvailable, logOut, showLogin } = useAuth();
+  const [leaving, setLeaving] = useState(false);
   const [profile, setProfile] = useState<Profile>(() => ({ ...savedProfile }));
   const [prefs, setPrefs] = useState<Preferences>(() => ({ ...savedPreferences }));
   const [feedback, setFeedback] = useState('');
@@ -70,7 +73,7 @@ function ProfileForm() {
     if (error) { setFeedback(error); return; }
     try {
       await updateProfile(profile, prefs);
-      setFeedback('Your profile and preferences have been saved on this device.');
+      setFeedback(account ? 'Your profile has been saved to your Seek account.' : 'Your profile and preferences have been saved on this device.');
     } catch { setFeedback('Your changes could not be saved. Please try again.'); }
   };
 
@@ -94,7 +97,7 @@ function ProfileForm() {
           <Field disabled={saving} label="Full name" value={profile.name} placeholder="Enter your full name" onChangeText={v => update('name', v)} />
           <Field disabled={saving} label="Student ID" value={profile.studentId} placeholder="e.g. 20240123" keyboardType="number-pad" onChangeText={v => update('studentId', v)} />
           <Field disabled={saving} label="Faculty" value={profile.faculty} placeholder="e.g. Computer Science" onChangeText={v => update('faculty', v)} />
-          <Field disabled={saving} label="University email" value={profile.email} placeholder="name@university.edu" keyboardType="email-address" autoCapitalize="none" onChangeText={v => update('email', v)} last />
+          <Field disabled={saving || !!account} label="University email" value={profile.email} placeholder="name@university.edu" keyboardType="email-address" autoCapitalize="none" onChangeText={v => update('email', v)} last />
         </Card>
 
         <SectionTitle title="Notifications" />
@@ -119,7 +122,16 @@ function ProfileForm() {
         </Card>
         <PrimaryButton title={saving ? 'Saving…' : 'Save changes'} onPress={save} disabled={saving} />
         {!!feedback && <Text accessibilityLiveRegion="polite" style={s.footnote}>{feedback}</Text>}
-        <Text style={s.footnote}>Saved on this device. Reminder delivery is not enabled in this UI.</Text>
+        <Text style={s.footnote}>{account ? 'Student details sync to your account. Reminder settings stay on this device.' : 'Saved on this device.'} Enable lecture notifications from Schedule on your phone.</Text>
+
+        <SectionTitle title="Account" />
+        <Card>
+          <Text style={s.settingTitle}>{account ? 'Logged in as ' + account.email : 'Not logged in'}</Text>
+          <Text style={[s.settingSubtitle, { marginBottom: 12 }]}>{account ? 'Your timetable and student details are stored in your Seek account.' : accountsAvailable ? 'Log in to keep your timetable and profile on any phone.' : 'Accounts are not set up in this build.'}</Text>
+          {account
+            ? <PrimaryButton title={leaving ? 'Logging out…' : 'Log out'} disabled={leaving} onPress={() => { setLeaving(true); logOut().catch(() => { setLeaving(false); setFeedback('Could not log out. Please try again.'); }); }} />
+            : accountsAvailable && <PrimaryButton title="Log in or create account" onPress={() => void showLogin()} />}
+        </Card>
       </Screen>
     </View>
   );

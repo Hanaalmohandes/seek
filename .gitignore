@@ -29,3 +29,12 @@ yarn-error.*
 
 /ios
 /android
+
+backend/.local-data/
+backend/.phone-config.*
+.local-tools/
+
+.hana-runtime/
+backend/.firebase/
+backend/firebase-debug.log
+backend/firestore-debug.log

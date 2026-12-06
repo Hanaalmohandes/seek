@@ -1,5 +1,7 @@
 import type { Day, Lecture, LectureType } from '../types';
 
+import { DEFAULT_REMINDER_MINUTES } from './reminders';
+
 export const DAYS: { id: Day; short: string; long: string; date: number }[] = [
   { id: 'sun', short: 'Sun', long: 'Sunday', date: 25 },
   { id: 'mon', short: 'Mon', long: 'Monday', date: 26 },
@@ -16,8 +18,6 @@ export const TYPE_META: Record<LectureType, { label: string; icon: string }> = {
   lab: { label: 'Lab', icon: 'flask-outline' },
   tutorial: { label: 'Tutorial', icon: 'people-outline' },
 };
-
-export const REMINDER_OPTIONS: (number | null)[] = [null, 5, 10, 15, 30];
 
 export const ROOM_SUGGESTIONS = [
   { locationId: 'ics', room: 'H-201', label: 'H-201, ICS' },
@@ -47,7 +47,7 @@ export const SAMPLE_DRAFT = {
   day: 'mon' as Day,
   start: '11:00',
   end: '10:30',
-  reminderMinutes: 15 as number | null,
+  reminderMinutes: DEFAULT_REMINDER_MINUTES as number | null,
 };
 
 export const SAMPLE_ERRORS = {

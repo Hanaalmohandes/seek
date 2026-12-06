@@ -1,20 +1,22 @@
 import { Link } from 'expo-router';
-import { Pressable, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 
 import { routes } from '@/navigation/types';
 
-import { DAYS } from '../data/samples';
+import { currentWeek } from '../utils/week';
+import { LinkPressable } from '@/components/ui/LinkPressable';
 import type { Day, Lecture } from '../types';
 import { TYPE_COLORS } from './TypeBadge';
 import { toMinutes } from '../utils/time';
 
-const FIRST_HOUR = 9;
-const LAST_HOUR = 16;
 const HOUR_HEIGHT = 58;
 
-type Props = { lectures: Lecture[]; today: Day };
+type Props = { lectures: Lecture[]; today?: Day };
 
 export function WeekGrid({ lectures, today }: Props) {
+  const DAYS = currentWeek().days;
+  const FIRST_HOUR = Math.min(9, ...lectures.map(lecture => Math.floor(toMinutes(lecture.start) / 60)));
+  const LAST_HOUR = Math.max(16, ...lectures.map(lecture => Math.ceil(toMinutes(lecture.end) / 60)));
   const hours = Array.from({ length: LAST_HOUR - FIRST_HOUR + 1 }, (_, i) => FIRST_HOUR + i);
   const height = (LAST_HOUR - FIRST_HOUR) * HOUR_HEIGHT;
 
@@ -68,7 +70,7 @@ export function WeekGrid({ lectures, today }: Props) {
                   const c = TYPE_COLORS[l.type];
                   return (
                     <Link key={l.id} href={routes.lecture({ id: l.id })} asChild>
-                      <Pressable
+                      <LinkPressable
                         accessibilityRole="button"
                         accessibilityLabel={`${l.courseName} ${l.type}, ${d.long} ${l.start}`}
                         style={{
@@ -76,7 +78,7 @@ export function WeekGrid({ lectures, today }: Props) {
                           top,
                           left: 2,
                           right: 2,
-                          height: blockHeight,
+                          height: Math.max(12, blockHeight),
                           backgroundColor: c.bg,
                         }}
                         className="rounded-sm px-1.5 py-1 active:opacity-80">
@@ -86,7 +88,7 @@ export function WeekGrid({ lectures, today }: Props) {
                         <Text style={{ color: c.text, opacity: 0.85 }} className="font-body text-[10px]" numberOfLines={2}>
                           {l.room}
                         </Text>
-                      </Pressable>
+                      </LinkPressable>
                     </Link>
                   );
                 })}

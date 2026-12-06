@@ -1,7 +1,8 @@
+import { LinkPressable } from '@/components/ui/LinkPressable';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Link } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { routes } from '@/navigation/types';
@@ -10,7 +11,14 @@ import { colors } from '@/theme/tokens';
 import { LectureCard } from '../components/LectureCard';
 import { Notice } from '../components/Notice';
 import { WeekGrid } from '../components/WeekGrid';
-import { DAYS, SAMPLE_TODAY, SAMPLE_WEEK } from '../data/samples';
+import { currentWeek, nextLectureId } from '../utils/week';
+import { GoogleCalendarSync } from '../components/GoogleCalendarSync';
+import { HolidaysCard } from '../components/HolidaysCard';
+import { AppButton } from '@/components/ui/AppButton';
+const week = currentWeek();
+const DAYS = week.days;
+const SAMPLE_TODAY = week.today;
+const SAMPLE_WEEK = week.label;
 import { useSchedule } from '../hooks/useSchedule';
 import type { Day } from '../types';
 import { formatTime } from '../utils/time';
@@ -19,12 +27,13 @@ type Mode = 'day' | 'week';
 
 export default function CalendarScreen() {
   const insets = useSafeAreaInsets();
-  const { lectures, lecturesOn } = useSchedule();
+  const { lectures, lecturesOn, loading, error, reload, reminderError, enableReminders } = useSchedule();
   const [view, setView] = useState<Mode>('day');
-  const [day, setDay] = useState<Day>(SAMPLE_TODAY);
-  const [syncFailed, setSyncFailed] = useState(false);
+  const [day, setDay] = useState<Day>(SAMPLE_TODAY ?? 'sun');
+  const [notificationMessage, setNotificationMessage] = useState('');
 
   const dayLectures = lecturesOn(day);
+  const nextId = nextLectureId(lectures);
   const dayInfo = DAYS.find((d) => d.id === day)!;
 
   return (
@@ -55,32 +64,13 @@ export default function CalendarScreen() {
             })}
           </View>
         </View>
-        <View className="px-5">
-          {syncFailed ? (
-            <Notice
-              title="Couldn’t sign in to Google Calendar"
-              message="Check your connection and allow calendar access, then try again."
-              actionLabel="Try again"
-              onAction={() => setSyncFailed(false)}
-            />
-          ) : (
-            <View className="flex-row items-center gap-3 rounded-2xl bg-navy px-4 py-3.5">
-              <View className="h-10 w-10 items-center justify-center rounded-full bg-navy-soft">
-                <Ionicons name="logo-google" size={18} color={colors.gold} />
-              </View>
-              <View className="flex-1">
-                <Text className="font-heavy text-base text-white">Google Calendar</Text>
-                <Text className="font-body text-xs text-apricot">Not synced yet. Add your lectures to your calendar.</Text>
-              </View>
-              <Pressable
-                onPress={() => setSyncFailed(true)}
-                accessibilityRole="button"
-                accessibilityLabel="Sync with Google Calendar"
-                className="rounded-full bg-gold px-4 py-2 active:opacity-80">
-                <Text className="font-heavy text-sm text-white">Sync</Text>
-              </Pressable>
-            </View>
-          )}
+        <View className="gap-3 px-5">
+          <GoogleCalendarSync />
+          <HolidaysCard />
+          {loading && <Text>Loading your schedule…</Text>}
+          {!!error && <Notice title="Schedule unavailable" message={error} actionLabel="Retry" onAction={reload} />}
+          {Platform.OS !== 'web' && <AppButton label="Enable lecture reminders" variant="secondary" onPress={() => { void enableReminders().then(() => setNotificationMessage('Lecture reminders enabled.')).catch(err => setNotificationMessage(err.message)); }} />}
+          {!!(reminderError || notificationMessage) && <Text accessibilityLiveRegion="polite" className="font-body text-sm text-slate">{reminderError || notificationMessage}</Text>}
         </View>
         {view === 'day' ? (
           <>
@@ -129,15 +119,15 @@ export default function CalendarScreen() {
                   <Text className="font-body text-sm text-slate">Tap + to add a lecture or lab.</Text>
                 </View>
               ) : (
-                dayLectures.map((l, i) => (
-                  <LectureCard key={l.id} lecture={l} now={day === SAMPLE_TODAY && i === 0} />
+                dayLectures.map((l) => (
+                  <LectureCard key={l.id} lecture={l} now={l.id === nextId} />
                 ))
               )}
             </View>
           </>
         ) : (
           <View className="mx-5 rounded-md border border-line bg-surface p-3">
-            <WeekGrid lectures={lectures} today={SAMPLE_TODAY} />
+            <WeekGrid lectures={lectures} today={SAMPLE_TODAY ?? undefined} />
             <View className="mt-3 flex-row justify-center gap-4 border-t border-line pt-3">
               {[
                 ['Lecture', colors.navy],
@@ -155,13 +145,13 @@ export default function CalendarScreen() {
       </ScrollView>
       <View style={{ bottom: insets.bottom + 20 }} className="absolute right-5">
         <Link href={routes.lectureForm()} asChild>
-          <Pressable
+          <LinkPressable
             accessibilityRole="button"
             accessibilityLabel="Add lecture"
             className="flex-row items-center gap-2 rounded-full bg-navy px-5 py-4 shadow-lg active:bg-navy-soft">
             <Ionicons name="add" size={22} color={colors.gold} />
             <Text className="font-heavy text-base text-white">Add</Text>
-          </Pressable>
+          </LinkPressable>
         </Link>
       </View>
     </View>

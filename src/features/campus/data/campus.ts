@@ -29,7 +29,7 @@ type Info = Omit<Building, 'x' | 'y' | 'width' | 'height' | 'entranceNode' | 'ki
 const LEFT: Info[] = [
   { icons: ['silverware-fork-knife', 'theater'], id: '16', code: '16', title: 'Building 16', shortName: 'Food Court', description: 'Food Court and Roman Theatre', kind: 'service' },
   { icons: ['lightning-bolt'], id: '15', code: '15', title: 'Building 15', shortName: 'E.E.E', description: 'Faculty of Energy and Environmental Engineering' },
-  { icons: ['movie-open', 'feather'], id: '13', code: '13', title: 'Building 13', shortName: 'CMM & Arts', description: 'Faculty of Mass Communication, Faculty of Arts and Humanities' },
+  { icons: ['movie-open', 'feather'], id: '13', code: '13', title: 'Building 13', shortName: 'Mass Communication', description: 'Faculty of Mass Communication' },
   { icons: ['mortar-pestle-plus'], id: '11', code: '11', title: 'Building 11', shortName: 'Pharmacy', description: 'Faculty of Pharmacy (has a clinic)' },
   { icons: ['book-open-variant'], id: '9', code: '9', title: 'Building 9', shortName: 'Library', description: 'Library', kind: 'service' },
   { icons: ['lightbulb-on'], id: 'G', code: 'G', title: 'Building G', shortName: 'BAEPS', description: 'Faculty of BAEPS (has a clinic)' },
@@ -39,9 +39,9 @@ const LEFT: Info[] = [
 const RIGHT: Record<number, Info> = {
   2: { icons: ['scale-balance'], id: '14', code: '14', title: 'Building 14', shortName: 'Law', description: 'Faculty of Law' },
   3: { icons: ['tooth'], id: '12', code: '12', title: 'Building 12', shortName: 'Dentistry', description: 'Faculty of Dentistry and Dental Hospital' },
-  4: { icons: ['school'], id: '10', code: '10', title: 'Building 10', shortName: 'SLC', description: 'SLC building' },
+  4: { icons: ['school'], id: '10', code: '10', title: 'Building 10', shortName: 'Art & Design', description: 'Faculty of Art and Design; entrance not surveyed' },
   5: { icons: ['monitor'], id: 'H', code: 'H', title: 'Building H', shortName: 'ICS', description: 'Faculty of Informatics and Computer Science' },
-  6: { icons: ['account-circle'], id: 'B', code: 'B', title: 'Building B', shortName: 'IT Offices', description: 'IT offices' },
+  6: { icons: ['account-circle'], id: 'B', code: 'B', title: 'Building B', shortName: 'Engineering', description: 'Faculty of Engineering, Building B' },
 };
 
 const GATE_SPECS: { id: string; number: number; side: 'left' | 'right' | 'bottom'; y: number }[] = [
@@ -77,7 +77,7 @@ place(
 );
 
 place(
-  { icons: ['palette'], id: '20', code: '20', title: 'Building 20', shortName: 'Arts & Design', description: 'Faculty of Arts and Design' },
+  { icons: ['palette'], id: '20', code: '20', title: 'Building 20', shortName: 'Art, Design & Nursing', description: 'Faculty of Art and Designs and Faculty of Nursing' },
   74, 162, 106, 58, { x: 180, y: 192 }, 192,
 );
 
@@ -94,11 +94,11 @@ place(
   108, 814, 80, 60, { x: 188, y: 844 }, 844,
 );
 place(
-  { icons: ['medal'], id: 'E', code: 'E', title: 'Building E', shortName: 'Admission', description: 'Admission Building' },
+  { icons: ['medal'], id: 'E', code: 'E', title: 'Building E', shortName: 'Admissions', description: 'Central Departments and Admissions; Arts and Humanities in Extension E' },
   86, 886, 82, 60, { x: 168, y: 916 }, 916,
 );
 place(
-  { icons: ['bank'], id: 'D', code: 'D', title: 'Building D', shortName: 'English Dept', description: 'English Department' },
+  { icons: ['bank'], id: 'D', code: 'D', title: 'Building D', shortName: 'Continuing Education', description: 'School of Continuing Education and Classrooms' },
   232, 886, 82, 60, { x: 232, y: 916 }, 916,
 );
 

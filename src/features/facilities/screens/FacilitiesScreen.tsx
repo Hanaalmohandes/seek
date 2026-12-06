@@ -1,3 +1,5 @@
+import { useCatalog } from '../hooks/useCatalog';
+import { CatalogStatus } from '../components/CatalogStatus';
 import { router } from 'expo-router';
 import { useState } from 'react';
 import { ScrollView, Text, View } from 'react-native';
@@ -6,15 +8,17 @@ import { Card } from '@/components/ui/Card';
 import { Chip } from '@/components/ui/Chip';
 import { Input } from '@/components/ui/Input';
 import { AppButton } from '@/components/ui/AppButton';
-import { categories, facilities } from '../data/samples';
+import { categories } from '../data/samples';
 import type { Category } from '../types';
 
 export default function FacilitiesScreen() {
+  const { facilities } = useCatalog();
   const insets = useSafeAreaInsets();
   const [category, setCategory] = useState<Category>('All');
   const [query, setQuery] = useState('');
   const results = facilities.filter(f => (category === 'All' || f.category === category) && `${f.name} ${f.building} ${f.services.join(' ')}`.toLowerCase().includes(query.trim().toLowerCase()));
   return <ScrollView className="flex-1 bg-paper" contentContainerStyle={{ paddingTop: insets.top + 8, paddingHorizontal: 20, paddingBottom: 32 }}>
+    <CatalogStatus />
     <Text className="font-heavy text-3xl text-navy">Facilities</Text>
     <Text className="mt-1 mb-5 font-body text-base text-slate">Everything you need around campus.</Text>
     <Input value={query} onChangeText={setQuery} icon="search" placeholder="Search facilities or services" accessibilityLabel="Search facilities" />

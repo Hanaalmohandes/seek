@@ -2,7 +2,6 @@ import type { Href } from 'expo-router';
 
 export type MainTabParamList = {
   index: undefined;
-  search: { q?: string };
   schedule: undefined;
   facilities: undefined;
   map: undefined;
@@ -11,7 +10,11 @@ export type MainTabParamList = {
 
 export type RootStackParamList = {
   '(tabs)': { screen: keyof MainTabParamList };
+  login: undefined;
+  'sign-up': undefined;
+  search: { q?: string };
   favorites: undefined;
+  'saved-routes': undefined;
   'building/[id]': { id: string };
   'directions/[id]': { id: string; from?: string };
   'facility/[id]': { id: string };
@@ -22,11 +25,14 @@ export type RootStackParamList = {
 
 export type BuildingParams = RootStackParamList['building/[id]'];
 export type DirectionsParams = RootStackParamList['directions/[id]'];
-export type SearchParams = MainTabParamList['search'];
+export type SearchParams = RootStackParamList['search'];
 export type LectureParams = RootStackParamList['lecture/[id]'];
 export type LectureFormParams = RootStackParamList['lecture/edit'];
 
 export const routes = {
+  login: (): Href => '/login',
+  signUp: (): Href => '/sign-up',
+  savedRoutes: (): Href => '/saved-routes',
   home: (): Href => '/',
   favorites: (): Href => '/favorites',
   profile: (): Href => '/profile',
