@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { DEFAULT_FAVORITES, DEFAULT_PREFERENCES, DEFAULT_PROFILE } from '../data/defaults';
-import { PLACES } from '../data/places';
+import { isCampusPlace } from '../data/places';
 import type { Preferences, Profile } from '../types';
 
 const FAVORITES_KEY = 'seek:hub:favorites';
@@ -14,7 +14,7 @@ export async function getFavorites(): Promise<string[]> {
   try {
     const ids: unknown = JSON.parse(raw);
     return Array.isArray(ids) ? [...new Set(ids.filter((id): id is string =>
-      typeof id === 'string' && PLACES.some(place => place.id === id)))] : [...DEFAULT_FAVORITES];
+      typeof id === 'string' && isCampusPlace(id)))] : [...DEFAULT_FAVORITES];
   } catch { return [...DEFAULT_FAVORITES]; }
 }
 export async function saveFavorites(ids: string[]) {

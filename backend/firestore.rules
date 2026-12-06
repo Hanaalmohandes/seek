@@ -33,6 +33,13 @@ service cloud.firestore {
       match /lectures/{id} {
         allow read: if owns(uid);
       }
+      match /hub/favorites {
+        allow get: if owns(uid);
+        allow create, update: if owns(uid)
+          && request.resource.data.keys().hasOnly(['ids'])
+          && request.resource.data.ids is list
+          && request.resource.data.ids.size() <= 100;
+      }
     }
     match /facilities/{id} {
       allow read: if signedIn();

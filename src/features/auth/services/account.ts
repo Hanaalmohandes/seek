@@ -56,6 +56,18 @@ export async function saveAccountProfile(profile: AccountProfile) {
   });
 }
 
+export async function loadAccountFavorites(): Promise<string[] | null> {
+  const { db } = firebaseSession();
+  const snapshot = await getDoc(doc(db, 'users', signedInUid(), 'hub', 'favorites'));
+  const ids: unknown = snapshot.exists() ? snapshot.data().ids : null;
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : null;
+}
+
+export async function saveAccountFavorites(ids: string[]) {
+  const { db } = firebaseSession();
+  await setDoc(doc(db, 'users', signedInUid(), 'hub', 'favorites'), { ids });
+}
+
 const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 
 export async function uploadAvatar(uri: string) {

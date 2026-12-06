@@ -1,23 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 
-import { avatarUrl, loadAccountProfile, saveAccountProfile, uploadAvatar, useAuth, type Account } from '@/features/auth';
+import { validateProfile } from '../services/validation';
+import { avatarUrl, loadAccountFavorites, loadAccountProfile, saveAccountFavorites, saveAccountProfile, uploadAvatar, useAuth, type Account } from '@/features/auth';
 
 import { PersonalHubContext } from '../contexts/PersonalHubContext';
 import { DEFAULT_PREFERENCES, DEFAULT_PROFILE } from '../data/defaults';
-import { PLACES } from '../data/places';
+import { isCampusPlace } from '../data/places';
 import { getFavorites, getPreferences, getProfile, saveFavorites, saveProfileSettings } from '../services/storage';
 import type { Preferences, Profile } from '../types';
 
 async function readSavedData(account: Account | null) {
   const [local, preferences, favoriteIds] = await Promise.all([getProfile(), getPreferences(), getFavorites()]);
   if (!account) return { profile: local, preferences, favoriteIds, photoPath: undefined };
-  const cloud = await loadAccountProfile();
+  const [cloud, cloudFavorites] = await Promise.all([loadAccountProfile(), loadAccountFavorites()]);
   const photoPath = cloud?.photoPath;
   const photoUri = photoPath ? await avatarUrl(photoPath).catch(() => local.photoUri) : local.photoUri;
   const profile: Profile = cloud
     ? { name: cloud.name, studentId: cloud.studentId, faculty: cloud.faculty, email: account.email, photoUri }
     : { ...local, email: account.email };
-  return { profile, preferences, favoriteIds, photoPath };
+  return { profile, preferences, favoriteIds: cloudFavorites ? cloudFavorites.filter(isCampusPlace) : favoriteIds, photoPath };
 }
 
 export function PersonalHubProvider({ children }: PropsWithChildren) {
@@ -72,7 +73,7 @@ export function PersonalHubProvider({ children }: PropsWithChildren) {
   }, [acceptSavedData]);
 
   const toggleFavorite = useCallback(async (id: string) => {
-    if (!ready.current || favoritesWrite.current || !PLACES.some(place => place.id === id)) return;
+    if (!ready.current || favoritesWrite.current || !isCampusPlace(id)) return;
     favoritesWrite.current = true;
     const previous = favoritesRef.current;
     const next = previous.includes(id) ? previous.filter(value => value !== id) : [...previous, id];
@@ -80,7 +81,10 @@ export function PersonalHubProvider({ children }: PropsWithChildren) {
     setSaved(current => ({ ...current, favoriteIds: next }));
     setSavingFavorites(true);
     setFavoritesError(null);
-    try { await saveFavorites(next); }
+    try {
+      if (accountRef.current) await saveAccountFavorites(next);
+      await saveFavorites(next);
+    }
     catch {
       favoritesRef.current = previous;
       setSaved(current => ({ ...current, favoriteIds: previous }));
@@ -91,6 +95,8 @@ export function PersonalHubProvider({ children }: PropsWithChildren) {
   const updateProfile = useCallback(async (profile: Profile, preferences: Preferences) => {
     if (!ready.current) throw new Error('Your saved details are not ready. Please try again.');
     if (profileWrite.current) throw new Error('Your profile is already being saved.');
+    const invalid = validateProfile(profile, Boolean(accountRef.current));
+    if (invalid) throw new Error(invalid);
     profileWrite.current = true;
     setSavingProfile(true);
     const signedIn = accountRef.current;
