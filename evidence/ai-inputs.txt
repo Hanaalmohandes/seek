@@ -1,0 +1,37 @@
+Maya’s Phase 2 — technical change record, 29 November 2026
+
+The following messages are verbatim user instructions relevant to the Maya change.
+Earlier Hana and standalone design work are separate sessions of work.
+
+User
+okay this is obviously nice but its missing all the features of the main app , lets go back to working with the apps main file and make the maya-work UI
+
+User
+no
+
+User
+i meant
+
+User
+work on maya phase 2
+
+User
+with all the needed requirments
+
+User
+use the prev UI
+
+Output
+The integrated project source under seek/ and backend/ is the actual delivered output. maya-phase2.patch records source/config changes against the earlier complete Seek_Hana_QR package, including the dependency locks. It omits generated files and the handoff documents. The previous UI was interpreted as the original Maya Facilities, Details and Announcements layout in the integrated Seek app.
+
+Provenance
+Maya’s Phase 1 screens and the supplied team app predate this change. Earlier facilities auth and notification code were adapted to the team’s schema. The changed module, integration, verification harness and portions adapted or written with AI should be identified as such when preparing the coursework log. A file count does not establish the percentage of AI-authored implementation.
+
+The student appends their own modifications, assessment of the output, tests personally repeated, rationale for using AI and the relevant prompts from any other session or tool. Record what actually happened. The course requires a student-written report and personal analysis. Production credentials, deployment, real push arrival, Google map tiles, a physical phone run and GitHub submission were not performed in this session.
+
+
+Facilities upgrade • user prompts (verbatim)
+what are cool features that we can add to Maya facilities ?
+i want all these implemented actually
+
+Requested scope from the preceding exchange: Open now / Closing soon, Before my next lecture, How busy is it?, Find a study spot, and Suggest an alternative. The implementation, updated sample records and new tests are captured in facilities-upgrade.patch. The seed lounge is illustrative. The planner reuses the integrated timetable and walkway graph. Browser and backend verification is recorded in facilities-upgrade-tests.txt.

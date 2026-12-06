@@ -18,7 +18,7 @@ export type RootStackParamList = {
   'building/[id]': { id: string };
   'directions/[id]': { id: string; from?: string };
   'facility/[id]': { id: string };
-  announcements: { facilityId?: string };
+  announcements: { facilityId?: string; noticeId?: string };
   'lecture/[id]': { id: string };
   'lecture/edit': { id?: string };
 };

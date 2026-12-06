@@ -6,6 +6,7 @@ import { C, Screen, Header, Card, SectionTitle, PrimaryButton } from '../compone
 import type { Preferences, Profile } from '../types';
 import { usePersonalHub } from '../hooks/usePersonalHub';
 import { useAuth } from '@/features/auth';
+import { useCatalog } from '@/features/facilities';
 import { validateProfile } from '../services/validation';
 import { fonts } from '@/theme/tokens';
 
@@ -24,6 +25,7 @@ export default function ProfileScreen() {
 function ProfileForm() {
   const { profile: savedProfile, preferences: savedPreferences, savingProfile: saving, updateProfile } = usePersonalHub();
   const { account, accountsAvailable, logOut, showLogin } = useAuth();
+  const { prefs: noticePrefs, savePrefs } = useCatalog();
   const [leaving, setLeaving] = useState(false);
   const [profile, setProfile] = useState<Profile>(() => ({ ...savedProfile }));
   const [prefs, setPrefs] = useState<Preferences>(() => ({ ...savedPreferences }));
@@ -116,9 +118,9 @@ function ProfileForm() {
           <View style={s.separator} />
           <Text style={s.fieldLabel}>ANNOUNCEMENT LANGUAGE</Text>
           {([['en', 'English'], ['ar', 'العربية']] as const).map(([code, label]) => (
-            <Pressable key={code} accessibilityRole="radio" accessibilityState={{ checked: prefs.language === code, disabled: saving }} disabled={saving} onPress={() => setPrefs(p => ({ ...p, language: code }))} style={s.timeOption}>
-              <Text style={[s.timeOptionText, prefs.language === code && s.timeOptionSelected]}>{label}</Text>
-              <View style={[s.radio, prefs.language === code && s.radioSelected]}>{prefs.language === code && <View style={s.radioDot} />}</View>
+            <Pressable key={code} accessibilityRole="radio" accessibilityState={{ checked: noticePrefs.language === code }} onPress={() => void savePrefs(p => ({ ...p, language: code }))} style={s.timeOption}>
+              <Text style={[s.timeOptionText, noticePrefs.language === code && s.timeOptionSelected]}>{label}</Text>
+              <View style={[s.radio, noticePrefs.language === code && s.radioSelected]}>{noticePrefs.language === code && <View style={s.radioDot} />}</View>
             </Pressable>
           ))}
         </Card>

@@ -18,6 +18,7 @@ try {
     let added = 0;
     rows.forEach(([ref, data], i) => {
       if (!current[i].exists) { tx.create(ref, data); added++; }
+      else if (data.amenities && current[i].get('amenities') === undefined) tx.update(ref, { amenities: data.amenities });
     });
     return added;
   });

@@ -1,0 +1,65 @@
+Maya Facilities • feature verification • 29 November 2026
+Source: updated full Phase 2 app. Test data came from demo-seek. User identities and ballots in these checks were created only in emulators.
+
+App unit suite
+✔ matches catalog text and building codes, ignoring case and extra spaces (2.841117ms)
+✔ each campus route follows connected walkway edges between its selected endpoints (78.396709ms)
+✔ history survives a new store, handles overlapping writes, and isolates students (3.038239ms)
+✔ a failed history write can be retried and corrupt history recovers (1.0244ms)
+✔ GPS walking links preserve origin and target the named campus destination (1.087574ms)
+✔ room search accepts timetable codes with different spacing, punctuation and case (0.659348ms)
+✔ only exact Seek codes for catalog origins select a starting point (0.311973ms)
+✔ Gate 2 QR and room H-201 resolve to a route ending at Building H (0.414395ms)
+✔ directory combines category, building, and service words without case or spacing sensitivity (3.038109ms)
+✔ notice conversion accepts Firestore time and cached ISO dates, falls back to English, and sorts newest first (1.045242ms)
+✔ issue form validates facility, allowed category and trimmed message at both character limits (0.435296ms)
+✔ Cairo opening and closing boundaries use the weekly timetable and preserve unknown hours (2.799865ms)
+✔ whole-facility closures override hours only during the published window and surface matching open services (3.313949ms)
+✔ study spaces must match every selected amenity and older documents remain usable (0.509436ms)
+✔ planner accounts for both walking legs, time spent, current lectures and closure during a stop (0.791905ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 15
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 281.39325
+
+Firebase emulator suite
+✔ seed is repeatable and the app reads joined bilingual campus data (2195.109809ms)
+✔ authentication and maintainer roles protect catalog access (789.188586ms)
+✔ profile is private, uses the Auth email and permits only approved fields (92.917204ms)
+✔ profile-photo upload enforces ownership and accepted image type (182.101414ms)
+✔ callable supports create, edit, adjacent classes and repeated delete (495.700292ms)
+✔ simultaneous overlapping inserts result in exactly one saved class (3638.690276ms)
+✔ students cannot change another timetable or bypass schedule validation (80.726893ms)
+✔ callable rejects a write without a Firebase session (2.602162ms)
+✔ valid facility reports are accepted and other students cannot read or forge reports (109.534362ms)
+✔ device opt-in can be disabled only by its owner and tokens cannot be listed by students (44.957432ms)
+✔ crowd reports count distinct current accounts, replace a vote, expire and protect identities (127.757467ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 8295.697875
+
+Browser walkthrough, launched with bash start.sh at a 390px viewport. Simulated Cairo time for repeatable opening/closure boundaries. Separate browser contexts for two signed-in anonymous users.
+PASS Open now filters live seeded records and excludes session-only hours
+PASS Study chips intersect and Clear filters restores the directory
+PASS Planner uses next lecture, both walking legs and recalculates duration and origin
+PASS Crowd reports change in place, aggregate two student sessions and handle ties
+PASS Reporting account and current vote survive reload
+PASS Live closure updates status and links to an open facility with printing
+PASS Active closure announcement offers the matching alternative
+PASS Open-only results automatically recover when a closure is removed
+PASS Closing-soon label uses Cairo local time
+PASS After-hours alternatives and planner empty state
+
+Build verification
+PASS TypeScript with no emit
+PASS Expo Android and iOS JavaScript exports
+No new native dependencies. Physical-device execution and deployment to the team's Firebase project were not part of these checks.

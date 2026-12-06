@@ -1,7 +1,7 @@
 import express from 'express';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
-import { updateLecture } from '../src/index.mjs';
+import { facilityCrowd, updateLecture } from '../src/index.mjs';
 
 export async function startLocalCallable() {
   if (process.env.GCLOUD_PROJECT !== 'demo-seek' ||
@@ -11,6 +11,7 @@ export async function startLocalCallable() {
   const app = express();
   app.use(express.json({ limit: '32kb' }));
   app.all('/demo-seek/us-central1/updateLecture', updateLecture);
+  app.all('/demo-seek/us-central1/facilityCrowd', facilityCrowd);
   const hosts = ['127.0.0.1', ...(process.env.HANA_LAN_HOST ? [process.env.HANA_LAN_HOST] : [])];
   const servers = await Promise.all(hosts.map(async host => {
     const server = app.listen(5001, host);

@@ -1,0 +1,1169 @@
+diff --git a/backend/firestore.rules b/backend/firestore.rules
+--- a/backend/firestore.rules
++++ b/backend/firestore.rules
+@@ -30,11 +30,13 @@
+     match /facilities/{id} {
+       allow read: if signedIn();
+       allow create, update: if maintainer() && request.resource.data.keys().hasOnly(
+-        ['name','category','building','locationId','description','hours','services'])
++        ['name','category','building','locationId','description','hours','services','amenities'])
+         && text(request.resource.data.name, 120)
+         && text(request.resource.data.building, 100)
+         && text(request.resource.data.locationId, 96)
+         && text(request.resource.data.description, 800)
++        && request.resource.data.get('amenities', []) is list
++        && request.resource.data.get('amenities', []).hasOnly(['Quiet','Power sockets','Wi-Fi','Group tables'])
+         && text(request.resource.data.hours, 160)
+         && request.resource.data.category in ['Library','Cafeteria','Clinic','Labs','Services']
+         && request.resource.data.services is list && request.resource.data.services.size() <= 50;
+@@ -42,13 +44,16 @@
+     match /announcements/{id} {
+       allow read: if signedIn();
+       allow create, update: if maintainer() && request.resource.data.keys().hasOnly(
+-        ['facilityId','type','en','ar','date','notify'])
++        ['facilityId','type','en','ar','date','notify','closureStart','closureEnd'])
+         && text(request.resource.data.facilityId, 96)
+         && exists(/databases/$(database)/documents/facilities/$(request.resource.data.facilityId))
+         && request.resource.data.type in ['Maintenance','Closure','Hours']
+         && translated(request.resource.data.en) && translated(request.resource.data.ar)
+         && request.resource.data.date is timestamp
+-        && request.resource.data.notify is bool;
++        && request.resource.data.notify is bool
++        && ((!('closureStart' in request.resource.data) && !('closureEnd' in request.resource.data)) ||
++            (request.resource.data.type == 'Closure' && request.resource.data.closureStart is timestamp
++             && request.resource.data.closureEnd is timestamp && request.resource.data.closureStart < request.resource.data.closureEnd));
+     }
+     match /reports/{id} {
+       allow create: if signedIn()
+diff --git a/backend/scripts/local-callable.mjs b/backend/scripts/local-callable.mjs
+--- a/backend/scripts/local-callable.mjs
++++ b/backend/scripts/local-callable.mjs
+@@ -2,7 +2,7 @@
+ import express from 'express';
+ import { once } from 'node:events';
+ import { pathToFileURL } from 'node:url';
+-import { updateLecture } from '../src/index.mjs';
++import { facilityCrowd, updateLecture } from '../src/index.mjs';
+ 
+ export async function startLocalCallable() {
+   if (process.env.GCLOUD_PROJECT !== 'demo-seek' ||
+@@ -12,6 +12,7 @@
+   const app = express();
+   app.use(express.json({ limit: '32kb' }));
+   app.all('/demo-seek/us-central1/updateLecture', updateLecture);
++  app.all('/demo-seek/us-central1/facilityCrowd', facilityCrowd);
+   const server = app.listen(5001, '127.0.0.1');
+   await once(server, 'listening');
+   return server;
+diff --git a/backend/scripts/seed.mjs b/backend/scripts/seed.mjs
+--- a/backend/scripts/seed.mjs
++++ b/backend/scripts/seed.mjs
+@@ -19,6 +19,9 @@
+     let added = 0;
+     rows.forEach(([ref, data], i) => {
+       if (!current[i].exists) { tx.create(ref, data); added++; }
++      else if (data.amenities && current[i].get('amenities') === undefined) {
++        tx.update(ref, {amenities:data.amenities});
++      }
+     });
+     return added;
+   });
+diff --git a/backend/seed/campus-samples.json b/backend/seed/campus-samples.json
+--- a/backend/seed/campus-samples.json
++++ b/backend/seed/campus-samples.json
+@@ -12,6 +12,11 @@
+         "Book borrowing",
+         "Study spaces",
+         "Digital resources"
++      ],
++      "amenities": [
++        "Quiet",
++        "Power sockets",
++        "Wi-Fi"
+       ]
+     },
+     {
+@@ -68,6 +73,24 @@
+         "Photocopying",
+         "Binding"
+       ]
++    },
++    {
++      "id": "slc-lounge",
++      "name": "SLC Study Lounge",
++      "category": "Services",
++      "building": "Building 10",
++      "locationId": "slc",
++      "description": "A sample shared study space in the SLC building.",
++      "hours": "Daily · 24 hours",
++      "services": [
++        "Study spaces",
++        "Printing"
++      ],
++      "amenities": [
++        "Power sockets",
++        "Wi-Fi",
++        "Group tables"
++      ]
+     }
+   ],
+   "announcements": [
+diff --git a/backend/src/facilityCrowd.mjs b/backend/src/facilityCrowd.mjs
+new file mode 100644
+--- /dev/null
++++ b/backend/src/facilityCrowd.mjs
+@@ -0,0 +1,40 @@
++import { HttpsError, onCall } from 'firebase-functions/v2/https';
++import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
++const levels = ['Quiet', 'Moderate', 'Busy'];
++const lifetime = 30 * 60000;
++export const facilityCrowd = onCall(async ({ auth, data }) => {
++  if (!auth) throw new HttpsError('unauthenticated', 'Sign in to see crowd reports.');
++  const { facilityId, level } = data ?? {};
++  if (
++    typeof facilityId !== 'string' ||
++    !/^[\w-]{1,96}$/.test(facilityId) ||
++    (level !== undefined && !levels.includes(level))
++  )
++    throw new HttpsError('invalid-argument', 'Choose a facility and an available crowd level.');
++  const facility = getFirestore().collection('facilities').doc(facilityId);
++  if (!(await facility.get()).exists) throw new HttpsError('not-found', 'This facility is unavailable.');
++  const reports = facility.collection('crowdReports');
++  if (level !== undefined)
++    await reports.doc(auth.uid).set({ level, reportedAt: FieldValue.serverTimestamp() });
++  const now = Date.now();
++  const snapshot = await reports.where('reportedAt', '>', Timestamp.fromMillis(now - lifetime)).get();
++  const counts = { Quiet: 0, Moderate: 0, Busy: 0 };
++  let latest = 0,
++    expires = Infinity,
++    own = null;
++  for (const row of snapshot.docs) {
++    const entry = row.data();
++    if (!levels.includes(entry.level)) continue;
++    counts[entry.level]++;
++    const at = entry.reportedAt.toMillis();
++    latest = Math.max(latest, at);
++    expires = Math.min(expires, at + lifetime);
++    if (row.id === auth.uid) own = entry.level;
++  }
++  return {
++    counts,
++    own,
++    latestAgeMs: latest ? Math.max(0, now - latest) : null,
++    expiresInMs: Number.isFinite(expires) ? expires - now : null,
++  };
++});
+diff --git a/backend/src/index.mjs b/backend/src/index.mjs
+--- a/backend/src/index.mjs
++++ b/backend/src/index.mjs
+@@ -32,3 +32,5 @@
+ );
+ 
+ export { notifyFacilityDevices } from './facilityPush.mjs';
++
++export { facilityCrowd } from './facilityCrowd.mjs';
+diff --git a/backend/test/backend.test.mjs b/backend/test/backend.test.mjs
+--- a/backend/test/backend.test.mjs
++++ b/backend/test/backend.test.mjs
+@@ -46,10 +46,10 @@
+ });
+ 
+ test('seed is repeatable and the app reads joined bilingual campus data', async () => {
+-  assert.match(seed(), /added: 8/);
++  assert.match(seed(), /added: 9/);
+   assert.match(seed(), /added: 0/);
+   const facilities = await once((ok,fail) => a.watchFacilities(ok,fail));
+-  assert.equal(facilities.length,5);
++  assert.equal(facilities.length,6);
+   assert.ok(facilities.some(f => f.locationId === 'library'));
+   const notices = await once((ok,fail) => a.watchNotices('library',ok,fail));
+   assert.equal(notices.length,1);
+@@ -65,6 +65,12 @@
+   await b.auth.currentUser.getIdToken(true);
+   const notice={facilityId:'library',type:'Hours',en:{title:'Test',body:'Test hours'},ar:{title:'تجربة',body:'ساعات العمل'},date:Timestamp.now(),notify:false};
+   await setDoc(doc(b.db,'announcements/verified'),notice);
++  const start=Timestamp.now(), end=Timestamp.fromMillis(start.toMillis()+3600000);
++  const closure={...notice,type:'Closure',closureStart:start,closureEnd:end};
++  await setDoc(doc(b.db,'announcements/timed-closure'),closure);
++  await assert.rejects(setDoc(doc(b.db,'announcements/reversed-window'),{...closure,closureEnd:start}),{code:'permission-denied'});
++  await assert.rejects(setDoc(doc(b.db,'announcements/partial-window'),{...notice,type:'Closure',closureStart:start}),{code:'permission-denied'});
++  await assert.rejects(setDoc(doc(a.db,'announcements/student-closure'),closure),{code:'permission-denied'});
+   await assert.rejects(setDoc(doc(b.db,'announcements/invalid'),{...notice,facilityId:'missing'}), {code:'permission-denied'});
+ });
+ 
+@@ -142,3 +148,24 @@
+   await assert.rejects(setDoc(doc(b.db,ref.path),{enabled:true,updatedAt:serverTimestamp()},{merge:true}),{code:'permission-denied'});
+   await assert.rejects(getDocs(collection(b.db,'pushTokens')),{code:'permission-denied'});
+ });
++
++test('crowd reports count distinct current accounts, replace a vote, expire and protect identities',async()=>{
++  const {getFunctions,httpsCallable}=await import('firebase/functions');
++  const {getFirestore,Timestamp:AdminTime}=await import('firebase-admin/firestore');
++  const call=(client,data)=>httpsCallable(getFunctions(client.auth.app),'facilityCrowd')(data).then(result=>result.data);
++  const place={facilityId:'library'};
++  await assert.rejects(call(guest,place),{code:'functions/unauthenticated'});
++  await assert.rejects(call(a,{...place,level:'crowded-ish'}),{code:'functions/invalid-argument'});
++  await assert.rejects(call(a,{facilityId:'missing-place',level:'Busy'}),{code:'functions/not-found'});
++  await call(a,{...place,level:'Quiet'});
++  assert.deepEqual((await call(a,{...place,level:'Busy'})).counts,{Quiet:0,Moderate:0,Busy:1});
++  const second=await call(b,{...place,level:'Quiet'});
++  assert.deepEqual(second.counts,{Quiet:1,Moderate:0,Busy:1});
++  assert.equal(second.own,'Quiet');
++  assert.ok(!JSON.stringify(second).includes(uid));
++  await assert.rejects(getDocs(collection(b.db,'facilities/library/crowdReports')),{code:'permission-denied'});
++  await assert.rejects(setDoc(doc(b.db,'facilities/library/crowdReports',uid),{level:'Busy'}),{code:'permission-denied'});
++  await getFirestore(admin).doc('facilities/library/crowdReports/'+uid).update({reportedAt:AdminTime.fromMillis(Date.now()-31*60000)});
++  const current=await call(a,place);
++  assert.equal(current.own,null);assert.deepEqual(current.counts,{Quiet:1,Moderate:0,Busy:0});
++});
+diff --git a/seek/src/features/facilities/availability.ts b/seek/src/features/facilities/availability.ts
+new file mode 100644
+--- /dev/null
++++ b/seek/src/features/facilities/availability.ts
+@@ -0,0 +1,127 @@
++import type { Amenity, Facility, Notice } from './types';
++import type { Lecture } from '../schedule/types';
++
++const week = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
++const cairo = new Intl.DateTimeFormat('en-GB', {
++  timeZone: 'Africa/Cairo',
++  weekday: 'short',
++  hour: '2-digit',
++  minute: '2-digit',
++  hourCycle: 'h23',
++});
++export function campusTime(date: Date) {
++  const parts = cairo.formatToParts(date);
++  const part = (key: string) => parts.find((p) => p.type === key)?.value ?? '';
++  return { day: week.indexOf(part('weekday')), minute: Number(part('hour')) * 60 + Number(part('minute')) };
++}
++export function clock(minute: number) {
++  const h = Math.floor(minute / 60) % 24;
++  return (h % 12 || 12) + ':' + String(minute % 60).padStart(2, '0') + (h < 12 ? ' AM' : ' PM');
++}
++type Availability = { state: 'open' | 'closing' | 'closed' | 'unknown'; label: string; remaining?: number };
++const closed = (label: string): Availability => ({ state: 'closed', label });
++const unknown: Availability = { state: 'unknown', label: 'Check opening times' };
++function periodMinutes(text: string) {
++  const parts = /^(\d{1,2})(?::([0-5]\d))?\s*(AM|PM)?$/i.exec(text.trim());
++  if (!parts) return NaN;
++  const hour = Number(parts[1]),
++    ap = parts[3]?.toUpperCase();
++  if (ap ? hour < 1 || hour > 12 : hour > 23) return NaN;
++  return (ap ? (hour % 12) + (ap === 'PM' ? 12 : 0) : hour) * 60 + Number(parts[2] || 0);
++}
++export function availability(f: Facility, notices: Notice[], date: Date): Availability {
++  const now = +date;
++  const windows = notices
++    .filter((n) => n.facilityId === f.id && n.type === 'Closure' && n.closureStart && n.closureEnd)
++    .map((n) => [Date.parse(n.closureStart!), Date.parse(n.closureEnd!)])
++    .filter(([start, end]) => start < end && end > now);
++  if (windows.some(([start]) => start <= now)) return closed('Temporarily closed');
++  const startsIn = Math.min(Infinity, ...windows.map(([start]) => Math.floor((start - now) / 60000)));
++  const { day, minute } = campusTime(date);
++  let remaining = Infinity;
++  const hours = f.hours.trim();
++  if (!/^Daily\s*·\s*24 hours$/i.test(hours)) {
++    const match =
++      /^(Daily|[A-Za-z]{3}(?:\s*[-–]\s*[A-Za-z]{3})?)\s*·\s*([\d: apm]+)\s*[-–]\s*([\d: apm]+)$/i.exec(hours);
++    if (!match)
++      return /scheduled sessions/i.test(hours)
++        ? { state: 'unknown', label: 'Scheduled sessions only' }
++        : unknown;
++    const [first, last] = match[1].split(/\s*[-–]\s*/);
++    const days = [first, last ?? first].map((name) =>
++      week.findIndex((w) => w.toLowerCase() === name.toLowerCase())
++    );
++    const daily = first.toLowerCase() === 'daily';
++    const start = periodMinutes(match[2]),
++      end = periodMinutes(match[3]);
++    if ((!daily && days.includes(-1)) || !Number.isFinite(start + end) || start === end) return unknown;
++    // An overnight interval after midnight belongs to the preceding service day.
++    const serviceDay = end < start && minute < end ? (day + 6) % 7 : day;
++    const scheduled = daily || (serviceDay - days[0] + 7) % 7 <= (days[1] - days[0] + 7) % 7;
++    if (!scheduled) return closed('Closed today');
++    if (end > start ? minute < start || minute >= end : minute >= end && minute < start)
++      return closed(minute < start ? 'Opens at ' + clock(start) : 'Closed for the day');
++    remaining = (end - minute + 1440) % 1440;
++  }
++  remaining = Math.min(remaining, startsIn);
++  if (remaining <= 30)
++    return {
++      state: 'closing',
++      label: remaining === 0 ? 'Closing in under 1 min' : 'Closing in ' + remaining + ' min',
++      remaining,
++    };
++  return {
++    state: 'open',
++    label: remaining < 1440 ? 'Open until ' + clock(minute + remaining) : 'Open 24 hours',
++    remaining,
++  };
++}
++export function isOpen(status: Availability) {
++  return status.state === 'open' || status.state === 'closing';
++}
++export function matchesStudy(f: Facility, selected: Amenity[]) {
++  const studySpace = f.services.some((service) => service.trim().toLowerCase() === 'study spaces');
++  return studySpace && selected.every((a) => f.amenities?.includes(a));
++}
++export function alternatives(source: Facility, facilities: Facility[], notices: Notice[], when: Date) {
++  const normalize = (s: string) => s.trim().toLowerCase();
++  const services = new Set(source.services.map(normalize));
++  return facilities
++    .filter((f) => f.id !== source.id && isOpen(availability(f, notices, when)))
++    .map((f) => ({ facility: f, shared: f.services.filter((s) => services.has(normalize(s))) }))
++    .filter((row) => row.shared.length)
++    .sort((a, b) => b.shared.length - a.shared.length || a.facility.name.localeCompare(b.facility.name));
++}
++function toMinutes(text: string) {
++  const [h, m] = text.split(':').map(Number);
++  return h * 60 + m;
++}
++export function nextClass(lectures: Lecture[], now: Date) {
++  const { day, minute } = campusTime(now);
++  const today = lectures.filter((l) => l.day === week[day].toLowerCase());
++  const ongoing = today.find((l) => toMinutes(l.start) <= minute && minute < toMinutes(l.end));
++  const next = today
++    .filter((l) => toMinutes(l.start) > minute)
++    .sort((a, b) => a.start.localeCompare(b.start))[0];
++  return { ongoing, next, minute, until: next ? toMinutes(next.start) - minute : undefined };
++}
++export function visitEstimate(
++  f: Facility,
++  notices: Notice[],
++  now: Date,
++  until: number,
++  inbound: number,
++  visit: number,
++  onward: number
++) {
++  const arrival = new Date(+now + inbound * 60000);
++  const atArrival = availability(f, notices, arrival);
++  if (!isOpen(atArrival))
++    return atArrival.state === 'unknown'
++      ? 'Opening hours need confirmation.'
++      : 'The facility will be closed when you arrive.';
++  if ((atArrival.remaining ?? Infinity) < visit) return 'The facility closes before you can finish.';
++  const spare = until - inbound - visit - onward;
++  if (spare < 0) return 'You would be ' + -spare + ' min late.';
++  return spare === 0 ? 'You would arrive just as class starts.' : 'You have ' + spare + ' min to spare.';
++}
+diff --git a/seek/src/features/facilities/components/Alternatives.tsx b/seek/src/features/facilities/components/Alternatives.tsx
+new file mode 100644
+--- /dev/null
++++ b/seek/src/features/facilities/components/Alternatives.tsx
+@@ -0,0 +1,45 @@
++import { router } from 'expo-router';
++import { Text } from 'react-native';
++import { Card } from '@/components/ui/Card';
++import { AppButton } from '@/components/ui/AppButton';
++import type { Facility, Notice } from '../types';
++import { alternatives, availability } from '../availability';
++
++export function Alternatives({
++  facility,
++  facilities,
++  notices,
++  now,
++  arabic = false,
++}: {
++  facility: Facility;
++  facilities: Facility[];
++  notices: Notice[];
++  now: Date;
++  arabic?: boolean;
++}) {
++  if (availability(facility, notices, now).state !== 'closed') return null;
++  const options = alternatives(facility, facilities, notices, now);
++  return (
++    <Card variant="muted" className="gap-2">
++      <Text className="font-heavy text-lg text-navy">
++        {arabic ? 'بدائل مفتوحة الآن' : 'Open alternatives'}
++      </Text>
++      {!options.length && (
++        <Text className="font-body text-slate">
++          {arabic
++            ? 'لا يوجد مرفق مفتوح يقدم خدمة مماثلة.'
++            : 'No open facility offers the same service right now.'}
++        </Text>
++      )}
++      {options.map(({ facility: other, shared }) => (
++        <AppButton
++          key={other.id}
++          variant="secondary"
++          label={other.name + ' · ' + shared.join(', ')}
++          onPress={() => router.push({ pathname: '/facility/[id]', params: { id: other.id } })}
++        />
++      ))}
++    </Card>
++  );
++}
+diff --git a/seek/src/features/facilities/components/CrowdCard.tsx b/seek/src/features/facilities/components/CrowdCard.tsx
+new file mode 100644
+--- /dev/null
++++ b/seek/src/features/facilities/components/CrowdCard.tsx
+@@ -0,0 +1,122 @@
++import { useFocusEffect } from 'expo-router';
++import { useCallback, useRef, useState } from 'react';
++import { Text, View } from 'react-native';
++import { Card } from '@/components/ui/Card';
++import { AppButton } from '@/components/ui/AppButton';
++import { fetchCrowd, levels, type Crowd, type Level } from '../services/crowd';
++
++export function CrowdCard({ facilityId, live }: { facilityId: string; live: boolean }) {
++  const [crowd, setCrowd] = useState<Crowd | null>(null),
++    [error, setError] = useState('');
++  const [pending, setPending] = useState(false);
++  const active = useRef(false),
++    sending = useRef(false),
++    sequence = useRef(0);
++  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
++  const refresh = useCallback(
++    async function load(level?: Level) {
++      if (!active.current || sending.current) return;
++      clearTimeout(timer.current);
++      const request = ++sequence.current;
++      if (level) {
++        sending.current = true;
++        setPending(true);
++      }
++      setError('');
++      let delay = 30000;
++      let expires = false;
++      try {
++        const result = await fetchCrowd(facilityId, level);
++        if (active.current && sequence.current === request) {
++          setCrowd(result);
++          if (result.expiresInMs !== null) expires = result.expiresInMs <= delay;
++          if (result.expiresInMs !== null) delay = Math.max(150, Math.min(delay, result.expiresInMs + 50));
++        }
++      } catch {
++        if (active.current && sequence.current === request) {
++          setCrowd(null);
++          setError(
++            level
++              ? 'Could not confirm your report. Check your connection and retry.'
++              : 'Crowd updates are unavailable. Please retry.'
++          );
++        }
++      } finally {
++        if (sequence.current === request && active.current) {
++          sending.current = false;
++          setPending(false);
++          timer.current = setTimeout(() => {
++            if (expires) setCrowd(null);
++            void load();
++          }, delay);
++        }
++      }
++    },
++    [facilityId]
++  );
++  useFocusEffect(
++    useCallback(() => {
++      active.current = live;
++      setCrowd(null);
++      setPending(false);
++      setError('');
++      if (live) void refresh();
++      return () => {
++        active.current = false;
++        sending.current = false;
++        sequence.current++;
++        clearTimeout(timer.current);
++      };
++    }, [live, refresh])
++  );
++  const total = crowd ? levels.reduce((n, v) => n + crowd.counts[v], 0) : 0;
++  const top = crowd ? levels.filter((l) => crowd.counts[l] === Math.max(...Object.values(crowd.counts))) : [];
++  const age = Math.floor((crowd?.latestAgeMs ?? 0) / 60000);
++  return (
++    <Card className="gap-3">
++      <Text className="font-heavy text-lg text-navy">How busy is it?</Text>
++      <Text accessibilityLiveRegion="polite" className="font-body text-slate">
++        {!live
++          ? 'Connect to the campus service to see and share reports.'
++          : error ||
++            (!crowd
++              ? 'Checking recent reports…'
++              : !total
++                ? 'No reports in the last 30 minutes.'
++                : (top.length === 1 ? top[0] : 'Mixed reports') +
++                  ' · ' +
++                  total +
++                  ' recent report' +
++                  (total === 1 ? '' : 's') +
++                  ' · ' +
++                  (age ? 'updated ' + age + ' min ago' : 'updated just now'))}
++      </Text>
++      {!!total && crowd && (
++        <Text className="font-body text-sm text-slate">
++          {levels.map((l) => l + ' ' + crowd.counts[l]).join('  ·  ')}
++        </Text>
++      )}
++      {live && (
++        <>
++          <View className="flex-row flex-wrap gap-2">
++            {levels.map((l) => (
++              <AppButton
++                key={l}
++                disabled={pending}
++                variant={crowd?.own === l ? 'primary' : 'secondary'}
++                label={l}
++                onPress={() => void refresh(l)}
++              />
++            ))}
++          </View>
++          {!!crowd?.own && (
++            <Text className="font-body text-sm text-navy">Your current report · {crowd.own}</Text>
++          )}
++          {!!error && (
++            <AppButton label="Retry crowd updates" variant="ghost" onPress={() => void refresh()} />
++          )}
++        </>
++      )}
++    </Card>
++  );
++}
+diff --git a/seek/src/features/facilities/components/VisitPlanner.tsx b/seek/src/features/facilities/components/VisitPlanner.tsx
+new file mode 100644
+--- /dev/null
++++ b/seek/src/features/facilities/components/VisitPlanner.tsx
+@@ -0,0 +1,128 @@
++import { useState } from 'react';
++import { ScrollView, Text, View } from 'react-native';
++import { Card } from '@/components/ui/Card';
++import { AppButton } from '@/components/ui/AppButton';
++import { Chip } from '@/components/ui/Chip';
++import { useSchedule, formatTime } from '@/features/schedule';
++import { useLocations } from '@/features/campus/hooks/useLocations';
++import { START_POINTS, NODES, EDGES, METRES_PER_UNIT } from '@/features/campus/data/campus';
++import { walkingRoute } from '@/features/campus/utils/walkingRoute';
++import { clock, nextClass, visitEstimate } from '../availability';
++import type { Facility, Notice } from '../types';
++
++const example = new Date('2026-11-29T08:35:00Z');
++export function VisitPlanner({
++  facility,
++  notices,
++  now,
++}: {
++  facility: Facility;
++  notices: Notice[];
++  now: Date;
++}) {
++  const { lectures } = useSchedule(),
++    { scannedStartId, getLocation, getBuilding } = useLocations();
++  const [open, setOpen] = useState(false),
++    [demo, setDemo] = useState(false),
++    [selectStart, setSelectStart] = useState(false);
++  const [startId, setStart] = useState(scannedStartId ?? 'gate-1'),
++    [service, setService] = useState(facility.services[0] ?? 'Visit'),
++    [duration, setDuration] = useState(5);
++  const when = demo ? example : now,
++    schedule = nextClass(lectures, when);
++  const origin = START_POINTS.find((s) => s.id === startId);
++  const buildingFor = (locationId: string) => getBuilding(getLocation(locationId)?.buildingId ?? locationId);
++  const facilityBuilding = buildingFor(facility.locationId),
++    lectureBuilding = schedule.next && buildingFor(schedule.next.locationId);
++  const inbound =
++    origin && facilityBuilding && walkingRoute(origin, facilityBuilding, NODES, EDGES, METRES_PER_UNIT);
++  const departure = START_POINTS.find((s) => s.nodeId === facilityBuilding?.entranceNode);
++  const onward =
++    departure && lectureBuilding && walkingRoute(departure, lectureBuilding, NODES, EDGES, METRES_PER_UNIT);
++  const title = 'Can I fit this in?';
++  if (!open)
++    return <AppButton label={title} icon="time-outline" variant="secondary" onPress={() => setOpen(true)} />;
++  return (
++    <Card className="gap-3">
++      <Text className="font-heavy text-lg text-navy">Before my next lecture</Text>
++      <View className="flex-row flex-wrap gap-2">
++        <Chip label="Now" selected={!demo} onPress={() => setDemo(false)} />
++        <Chip label="Try Sunday at 10:35" selected={demo} onPress={() => setDemo(true)} />
++      </View>
++      <Text className="font-body text-slate">
++        {demo ? 'Example visit · Sunday 29 November, 10:35 AM' : 'Cairo time · ' + clock(schedule.minute)} ·
++        Sample timetable
++      </Text>
++      {schedule.ongoing ? (
++        <Text className="font-semibold text-navy">
++          {schedule.ongoing.courseName} is in progress until {formatTime(schedule.ongoing.end)}.
++        </Text>
++      ) : !schedule.next ? (
++        <Text className="font-semibold text-navy">No more classes today.</Text>
++      ) : (
++        <>
++          <Text className="font-semibold text-navy">
++            Next · {schedule.next.courseName} · {formatTime(schedule.next.start)} · {schedule.next.room}
++          </Text>
++          <AppButton
++            label={'Starting from ' + (origin?.label ?? 'Choose a start')}
++            variant="secondary"
++            onPress={() => setSelectStart(!selectStart)}
++          />
++          {selectStart && (
++            <ScrollView horizontal contentContainerStyle={{ gap: 8 }}>
++              {START_POINTS.map((s) => (
++                <Chip
++                  key={s.id}
++                  label={s.label}
++                  selected={startId === s.id}
++                  onPress={() => {
++                    setStart(s.id);
++                    setSelectStart(false);
++                  }}
++                />
++              ))}
++            </ScrollView>
++          )}
++          <Text className="font-semibold text-navy">What do you need?</Text>
++          <View className="flex-row flex-wrap gap-2">
++            {(facility.services.length ? facility.services : ['Visit']).map((s) => (
++              <Chip key={s} label={s} selected={service === s} onPress={() => setService(s)} />
++            ))}
++          </View>
++          <Text className="font-semibold text-navy">Time for {service.toLowerCase()}</Text>
++          <View className="flex-row flex-wrap gap-2">
++            {[5, 10, 15, 30].map((m) => (
++              <Chip key={m} label={m + ' min'} selected={duration === m} onPress={() => setDuration(m)} />
++            ))}
++          </View>
++          {inbound && onward ? (
++            <>
++              <Text className="font-body text-slate">
++                {inbound.minutes} min walk there + {duration} min visit + {onward.minutes} min walk to class
++              </Text>
++              <Text accessibilityLiveRegion="polite" className="font-heavy text-xl text-navy">
++                {visitEstimate(
++                  facility,
++                  notices,
++                  when,
++                  schedule.until!,
++                  inbound.minutes,
++                  duration,
++                  onward.minutes
++                )}
++              </Text>
++              <Text className="font-body text-xs text-slate">
++                Walking estimates use building entrances. Include queues and indoor walking in your visit
++                time.
++              </Text>
++            </>
++          ) : (
++            <Text className="font-body text-slate">A mapped route is unavailable for this visit.</Text>
++          )}
++        </>
++      )}
++      <AppButton variant="ghost" label="Close planner" onPress={() => setOpen(false)} />
++    </Card>
++  );
++}
+diff --git a/seek/src/features/facilities/components/useCampusNow.ts b/seek/src/features/facilities/components/useCampusNow.ts
+new file mode 100644
+--- /dev/null
++++ b/seek/src/features/facilities/components/useCampusNow.ts
+@@ -0,0 +1,9 @@
++import { useEffect, useState } from 'react';
++export function useCampusNow() {
++  const [now, setNow] = useState(() => new Date());
++  useEffect(() => {
++    const tick = setInterval(() => setNow(new Date()), 15000);
++    return () => clearInterval(tick);
++  }, []);
++  return now;
++}
+diff --git a/seek/src/features/facilities/data/samples.ts b/seek/src/features/facilities/data/samples.ts
+--- a/seek/src/features/facilities/data/samples.ts
++++ b/seek/src/features/facilities/data/samples.ts
+@@ -1,15 +1,115 @@
+ import type { Category, Facility, Notice } from '../types';
+ 
+-export const categories = ['All', 'Library', 'Cafeteria', 'Clinic', 'Labs', 'Services'] as const satisfies readonly Category[];
++export const categories = [
++  'All',
++  'Library',
++  'Cafeteria',
++  'Clinic',
++  'Labs',
++  'Services',
++] as const satisfies readonly Category[];
+ export const facilities: Facility[] = [
+-  { id: 'library', name: 'University Library', category: 'Library', building: 'Building 9', locationId: 'library', description: 'A quiet place to study, discover resources and work together.', hours: 'Sun–Thu · 8:30 AM–5:00 PM', services: ['Book borrowing', 'Study spaces', 'Digital resources'] },
+-  { id: 'food-court', name: 'Food Court', category: 'Cafeteria', building: 'Building 16', locationId: 'food-court', description: 'Take a break between lectures and meet your friends.', hours: 'Sun–Thu · 8:00 AM–6:00 PM', services: ['Meals and snacks', 'Drinks', 'Seating area'] },
+-  { id: 'pharmacy-clinic', name: 'Pharmacy Clinic', category: 'Clinic', building: 'Building 11', locationId: 'pharmacy-clinic', description: 'Find campus health support and assistance.', hours: 'Sun–Thu · 9:00 AM–4:00 PM', services: ['Health enquiries', 'Student assistance'] },
+-  { id: 'eng-labs', name: 'Engineering Labs', category: 'Labs', building: 'Building A', locationId: 'eng-labs', description: 'Spaces for practical learning and supervised workshops.', hours: 'Scheduled sessions only', services: ['Practical sessions', 'Workshops', 'Supervised equipment'] },
+-  { id: 'copy-center', name: 'Copy Center', category: 'Services', building: 'Building 9', locationId: 'copy-center', description: 'Prepare your coursework and printed materials.', hours: 'Sun–Thu · 9:00 AM–4:30 PM', services: ['Printing', 'Photocopying', 'Binding'] },
++  {
++    id: 'library',
++    name: 'University Library',
++    category: 'Library',
++    building: 'Building 9',
++    locationId: 'library',
++    description: 'A quiet place to study, discover resources and work together.',
++    hours: 'Sun–Thu · 8:30 AM–5:00 PM',
++    services: ['Book borrowing', 'Study spaces', 'Digital resources'],
++    amenities: ['Quiet', 'Power sockets', 'Wi-Fi'],
++  },
++  {
++    id: 'food-court',
++    name: 'Food Court',
++    category: 'Cafeteria',
++    building: 'Building 16',
++    locationId: 'food-court',
++    description: 'Take a break between lectures and meet your friends.',
++    hours: 'Sun–Thu · 8:00 AM–6:00 PM',
++    services: ['Meals and snacks', 'Drinks', 'Seating area'],
++  },
++  {
++    id: 'pharmacy-clinic',
++    name: 'Pharmacy Clinic',
++    category: 'Clinic',
++    building: 'Building 11',
++    locationId: 'pharmacy-clinic',
++    description: 'Find campus health support and assistance.',
++    hours: 'Sun–Thu · 9:00 AM–4:00 PM',
++    services: ['Health enquiries', 'Student assistance'],
++  },
++  {
++    id: 'eng-labs',
++    name: 'Engineering Labs',
++    category: 'Labs',
++    building: 'Building A',
++    locationId: 'eng-labs',
++    description: 'Spaces for practical learning and supervised workshops.',
++    hours: 'Scheduled sessions only',
++    services: ['Practical sessions', 'Workshops', 'Supervised equipment'],
++  },
++  {
++    id: 'copy-center',
++    name: 'Copy Center',
++    category: 'Services',
++    building: 'Building 9',
++    locationId: 'copy-center',
++    description: 'Prepare your coursework and printed materials.',
++    hours: 'Sun–Thu · 9:00 AM–4:30 PM',
++    services: ['Printing', 'Photocopying', 'Binding'],
++  },
++  {
++    id: 'slc-lounge',
++    name: 'SLC Study Lounge',
++    category: 'Services',
++    building: 'Building 10',
++    locationId: 'slc',
++    description: 'A sample shared study space in the SLC building.',
++    hours: 'Daily · 24 hours',
++    services: ['Study spaces', 'Printing'],
++    amenities: ['Power sockets', 'Wi-Fi', 'Group tables'],
++  },
+ ];
+ export const announcements: Notice[] = [
+-  { id: '1', facilityId: 'library', type: 'Hours', date: '2026-10-24', en: { title: 'Extended library hours', body: 'Example notice: the library will remain open until 7 PM during revision week.' }, ar: { title: 'تمديد مواعيد المكتبة', body: 'إعلان تجريبي: تستمر المكتبة في العمل حتى السابعة مساءً خلال أسبوع المراجعة.' } },
+-  { id: '2', facilityId: 'eng-labs', type: 'Maintenance', date: '2026-10-23', en: { title: 'Workshop maintenance', body: 'Example notice: the workshop is unavailable on Sunday morning for equipment maintenance.' }, ar: { title: 'صيانة الورشة', body: 'إعلان تجريبي: الورشة غير متاحة صباح الأحد لصيانة المعدات.' } },
+-  { id: '3', facilityId: 'food-court', type: 'Closure', date: '2026-10-22', en: { title: 'Temporary seating closure', body: 'Example notice: one seating area is closed for cleaning. Other seating remains available.' }, ar: { title: 'إغلاق مؤقت لمنطقة الجلوس', body: 'إعلان تجريبي: منطقة جلوس مغلقة للتنظيف، مع استمرار إتاحة باقي الأماكن.' } },
++  {
++    id: '1',
++    facilityId: 'library',
++    type: 'Hours',
++    date: '2026-10-24',
++    en: {
++      title: 'Extended library hours',
++      body: 'Example notice: the library will remain open until 7 PM during revision week.',
++    },
++    ar: {
++      title: 'تمديد مواعيد المكتبة',
++      body: 'إعلان تجريبي: تستمر المكتبة في العمل حتى السابعة مساءً خلال أسبوع المراجعة.',
++    },
++  },
++  {
++    id: '2',
++    facilityId: 'eng-labs',
++    type: 'Maintenance',
++    date: '2026-10-23',
++    en: {
++      title: 'Workshop maintenance',
++      body: 'Example notice: the workshop is unavailable on Sunday morning for equipment maintenance.',
++    },
++    ar: { title: 'صيانة الورشة', body: 'إعلان تجريبي: الورشة غير متاحة صباح الأحد لصيانة المعدات.' },
++  },
++  {
++    id: '3',
++    facilityId: 'food-court',
++    type: 'Closure',
++    date: '2026-10-22',
++    en: {
++      title: 'Temporary seating closure',
++      body: 'Example notice: one seating area is closed for cleaning. Other seating remains available.',
++    },
++    ar: {
++      title: 'إغلاق مؤقت لمنطقة الجلوس',
++      body: 'إعلان تجريبي: منطقة جلوس مغلقة للتنظيف، مع استمرار إتاحة باقي الأماكن.',
++    },
++  },
+ ];
+diff --git a/seek/src/features/facilities/logic.ts b/seek/src/features/facilities/logic.ts
+--- a/seek/src/features/facilities/logic.ts
++++ b/seek/src/features/facilities/logic.ts
+@@ -1,4 +1,4 @@
+-import type { Category, Facility, Notice } from './types';
++import type { Amenity, Category, Facility, Notice } from './types';
+ 
+ export const reportCategories = ['Incorrect information', 'Access issue', 'Maintenance', 'Other'] as const;
+ export type Issue = { facilityId: string; category: (typeof reportCategories)[number]; message: string };
+@@ -40,7 +40,16 @@
+     description: String(raw.description),
+     hours: String(raw.hours),
+     services: raw.services,
++    amenities: Array.isArray(raw.amenities)
++      ? raw.amenities.filter((a): a is Amenity =>
++          ['Quiet', 'Power sockets', 'Wi-Fi', 'Group tables'].includes(a)
++        )
++      : [],
+   };
++}
++function isoDate(value: unknown) {
++  const date = object(value) && typeof value.toDate === 'function' ? value.toDate() : new Date(String(value));
++  return date instanceof Date && Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+ }
+ export function decodeNotice(id: string, raw: unknown): Notice {
+   if (
+@@ -61,6 +70,8 @@
+     facilityId: raw.facilityId,
+     type: raw.type as Notice['type'],
+     date: date.toISOString(),
++    closureStart: isoDate(raw.closureStart),
++    closureEnd: isoDate(raw.closureEnd),
+     en,
+     ar: translation(raw.ar) ?? en,
+   };
+diff --git a/seek/src/features/facilities/screens/AnnouncementsScreen.tsx b/seek/src/features/facilities/screens/AnnouncementsScreen.tsx
+--- a/seek/src/features/facilities/screens/AnnouncementsScreen.tsx
++++ b/seek/src/features/facilities/screens/AnnouncementsScreen.tsx
+@@ -8,10 +8,13 @@
+ import { useFacilities } from '../providers/FacilitiesProvider';
+ import { AlertSettings } from '../components/AlertSettings';
+ import { SourceNote } from '../components/SourceNote';
++import { Alternatives } from '../components/Alternatives';
++import { useCampusNow } from '../components/useCampusNow';
+ const labels = { All: 'الكل', Closure: 'إغلاق', Maintenance: 'صيانة', Hours: 'المواعيد' };
+ type Filter = keyof typeof labels;
+ export default function AnnouncementsScreen() {
+   const { facilityId, noticeId } = useLocalSearchParams<{ facilityId?: string; noticeId?: string }>();
++  const now = useCampusNow();
+   const insets = useSafeAreaInsets();
+   const {
+     data: { announcements, facilities },
+@@ -132,6 +135,20 @@
+                 }
+                 onPress={() => openNotice(n.id)}
+               />
++              {facility &&
++                n.type === 'Closure' &&
++                n.closureStart &&
++                n.closureEnd &&
++                Date.parse(n.closureStart) <= +now &&
++                +now < Date.parse(n.closureEnd) && (
++                  <Alternatives
++                    facility={facility}
++                    facilities={facilities}
++                    notices={announcements}
++                    now={now}
++                    arabic={ar}
++                  />
++                )}
+               {facility && (
+                 <AppButton
+                   label={facility.name}
+diff --git a/seek/src/features/facilities/screens/FacilitiesScreen.tsx b/seek/src/features/facilities/screens/FacilitiesScreen.tsx
+--- a/seek/src/features/facilities/screens/FacilitiesScreen.tsx
++++ b/seek/src/features/facilities/screens/FacilitiesScreen.tsx
+@@ -7,7 +7,9 @@
+ import { Input } from '@/components/ui/Input';
+ import { AppButton } from '@/components/ui/AppButton';
+ import { categories } from '../data/samples';
+-import type { Category } from '../types';
++import { amenities, type Amenity, type Category } from '../types';
++import { availability, isOpen, matchesStudy } from '../availability';
++import { useCampusNow } from '../components/useCampusNow';
+ 
+ import { useFacilities } from '../providers/FacilitiesProvider';
+ import { searchFacilities } from '../logic';
+@@ -17,11 +19,17 @@
+   const insets = useSafeAreaInsets();
+   const [category, setCategory] = useState<Category>('All');
+   const [query, setQuery] = useState('');
++  const now = useCampusNow();
++  const [openOnly, setOpenOnly] = useState(false);
++  const [study, setStudy] = useState(false);
++  const [wanted, setWanted] = useState<Amenity[]>([]);
+   const {
+-    data: { facilities },
++    data: { facilities, announcements },
+     status,
+   } = useFacilities();
+-  const results = searchFacilities(facilities, category, query);
++  const results = searchFacilities(facilities, category, query).filter(
++    (f) => (!openOnly || isOpen(availability(f, announcements, now))) && (!study || matchesStudy(f, wanted))
++  );
+   return (
+     <ScrollView
+       className="flex-1 bg-paper"
+@@ -46,6 +54,29 @@
+           <Chip key={c} label={c} selected={c === category} onPress={() => setCategory(c)} />
+         ))}
+       </ScrollView>
++      <View className="mb-4 flex-row flex-wrap gap-2">
++        <Chip label="Open now" selected={openOnly} onPress={() => setOpenOnly(!openOnly)} />
++        <Chip label="Find a study spot" selected={study} onPress={() => setStudy(!study)} />
++      </View>
++      {study && (
++        <Card variant="muted" className="mb-4 gap-2">
++          <Text className="font-semibold text-navy">Study amenities</Text>
++          <View className="flex-row flex-wrap gap-2">
++            {amenities.map((a) => (
++              <Chip
++                key={a}
++                label={a}
++                selected={wanted.includes(a)}
++                onPress={() =>
++                  setWanted((previous) =>
++                    previous.includes(a) ? previous.filter((v) => v !== a) : [...previous, a]
++                  )
++                }
++              />
++            ))}
++          </View>
++        </Card>
++      )}
+       <Card className="mb-5 gap-3">
+         <Text className="font-heavy text-lg text-navy">Campus updates</Text>
+         <Text className="font-body text-slate">Closures, maintenance and opening-hour changes.</Text>
+@@ -71,6 +102,10 @@
+               {f.category.toUpperCase()} · {f.building}
+             </Text>
+             <Text className="font-heavy text-xl text-navy">{f.name}</Text>
++            <Text className="font-semibold text-navy">{availability(f, announcements, now).label}</Text>
++            {study && !!f.amenities?.length && (
++              <Text className="font-body text-slate">{f.amenities.join(' · ')}</Text>
++            )}
+             <Text className="font-body text-slate">{f.description}</Text>
+             <Text className="font-semibold text-navy">View details →</Text>
+           </Card>
+@@ -86,6 +121,9 @@
+             onPress={() => {
+               setQuery('');
+               setCategory('All');
++              setOpenOnly(false);
++              setStudy(false);
++              setWanted([]);
+             }}
+           />
+         </Card>
+diff --git a/seek/src/features/facilities/screens/FacilityDetailsScreen.tsx b/seek/src/features/facilities/screens/FacilityDetailsScreen.tsx
+--- a/seek/src/features/facilities/screens/FacilityDetailsScreen.tsx
++++ b/seek/src/features/facilities/screens/FacilityDetailsScreen.tsx
+@@ -6,6 +6,11 @@
+ import { routes } from '@/navigation/types';
+ import { useFacilities } from '../providers/FacilitiesProvider';
+ import { SourceNote } from '../components/SourceNote';
++import { Alternatives } from '../components/Alternatives';
++import { CrowdCard } from '../components/CrowdCard';
++import { VisitPlanner } from '../components/VisitPlanner';
++import { availability } from '../availability';
++import { useCampusNow } from '../components/useCampusNow';
+ import { ReportIssue } from '../components/ReportIssue';
+ import { GoogleCampusMap } from '@/features/campus/components/GoogleCampusMap';
+ import { LOCATIONS } from '@/features/campus/data/locations';
+@@ -13,6 +18,7 @@
+ 
+ export default function FacilityDetailsScreen() {
+   const { id } = useLocalSearchParams<{ id: string }>();
++  const now = useCampusNow();
+   const insets = useSafeAreaInsets();
+   const {
+     data: { facilities, announcements },
+@@ -60,6 +66,7 @@
+               })
+             }
+           />
++          <VisitPlanner key={facility.id} facility={facility} notices={announcements} now={now} />
+           <Card className="gap-3">
+             <Text className="font-heavy text-lg text-navy">Location</Text>
+             <Text className="font-body text-base text-slate">
+@@ -80,7 +87,10 @@
+           </Card>
+           <Card className="gap-2">
+             <Text className="font-heavy text-lg text-navy">Opening hours</Text>
+-            <Text className="font-body text-base text-slate">{facility.hours}</Text>
++            <Text className="font-body text-base text-slate">{facility.hours} · Cairo time</Text>
++            <Text className="font-semibold text-navy">
++              {availability(facility, announcements, now).label}
++            </Text>
+           </Card>
+           <Card className="gap-3">
+             <Text className="font-heavy text-lg text-navy">Services</Text>
+@@ -96,6 +106,14 @@
+             icon="notifications-outline"
+             onPress={() => router.push({ pathname: '/announcements', params: { facilityId: id } })}
+           />
++          {!!facility.amenities?.length && (
++            <Card className="gap-2">
++              <Text className="font-heavy text-lg text-navy">Study amenities</Text>
++              <Text className="font-body text-slate">{facility.amenities.join(' · ')}</Text>
++            </Card>
++          )}
++          <Alternatives facility={facility} facilities={facilities} notices={announcements} now={now} />
++          <CrowdCard key={'crowd-' + facility.id} facilityId={facility.id} live={status === 'live'} />
+           <ReportIssue key={facility.id} facilityId={facility.id} />
+         </>
+       )}
+diff --git a/seek/src/features/facilities/services/crowd.ts b/seek/src/features/facilities/services/crowd.ts
+new file mode 100644
+--- /dev/null
++++ b/seek/src/features/facilities/services/crowd.ts
+@@ -0,0 +1,21 @@
++import { connectFunctionsEmulator, getFunctions, httpsCallable } from 'firebase/functions';
++import { firebaseApp, emulatorHost } from '@/services/firebase/firebase';
++import { ensureUser } from '@/services/firebase/auth';
++export const levels = ['Quiet', 'Moderate', 'Busy'] as const;
++export type Level = (typeof levels)[number];
++export type Crowd = {
++  counts: Record<Level, number>;
++  own: Level | null;
++  latestAgeMs: number | null;
++  expiresInMs: number | null;
++};
++const functions = firebaseApp ? getFunctions(firebaseApp, 'us-central1') : null;
++if (functions && emulatorHost) connectFunctionsEmulator(functions, emulatorHost, 5001);
++export async function fetchCrowd(facilityId: string, level?: Level) {
++  if (!functions) throw new Error('Campus service unavailable');
++  await ensureUser();
++  const call = httpsCallable<{ facilityId: string; level?: Level }, Crowd>(functions, 'facilityCrowd', {
++    timeout: 12000,
++  });
++  return (await call(level ? { facilityId, level } : { facilityId })).data;
++}
+diff --git a/seek/src/features/facilities/types.ts b/seek/src/features/facilities/types.ts
+--- a/seek/src/features/facilities/types.ts
++++ b/seek/src/features/facilities/types.ts
+@@ -1,3 +1,24 @@
+ export type Category = 'All' | 'Library' | 'Cafeteria' | 'Clinic' | 'Labs' | 'Services';
+-export type Facility = { id: string; name: string; category: Category; building: string; locationId: string; description: string; hours: string; services: string[] };
+-export type Notice = { id: string; facilityId: string; type: 'Maintenance' | 'Closure' | 'Hours'; date: string; en: { title: string; body: string }; ar: { title: string; body: string } };
++export const amenities = ['Quiet', 'Power sockets', 'Wi-Fi', 'Group tables'] as const;
++export type Amenity = (typeof amenities)[number];
++export type Facility = {
++  id: string;
++  name: string;
++  category: Category;
++  building: string;
++  locationId: string;
++  description: string;
++  hours: string;
++  amenities?: Amenity[];
++  services: string[];
++};
++export type Notice = {
++  id: string;
++  facilityId: string;
++  type: 'Maintenance' | 'Closure' | 'Hours';
++  date: string;
++  closureStart?: string;
++  closureEnd?: string;
++  en: { title: string; body: string };
++  ar: { title: string; body: string };
++};
+diff --git a/seek/tests/facilities.test.mjs b/seek/tests/facilities.test.mjs
+--- a/seek/tests/facilities.test.mjs
++++ b/seek/tests/facilities.test.mjs
+@@ -15,7 +15,7 @@
+     ['copy-center']
+   );
+   assert.deepEqual(searchFacilities(facilities, 'Library', 'binding'), []);
+-  assert.equal(searchFacilities(facilities, 'All', '').length, 5);
++  assert.equal(searchFacilities(facilities, 'All', '').length, facilities.length);
+   assert.throws(() => decodeFacility('bad', { ...facilities[0], services: 'Seating' }));
+ });
+ test('notice conversion accepts Firestore time and cached ISO dates, falls back to English, and sorts newest first', () => {
+diff --git a/seek/tests/facility-planning.test.mjs b/seek/tests/facility-planning.test.mjs
+new file mode 100644
+--- /dev/null
++++ b/seek/tests/facility-planning.test.mjs
+@@ -0,0 +1,78 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import {
++  availability,
++  alternatives,
++  matchesStudy,
++  nextClass,
++  visitEstimate,
++} from '../src/features/facilities/availability.ts';
++import { facilities } from '../src/features/facilities/data/samples.ts';
++import { decodeFacility, decodeNotice } from '../src/features/facilities/logic.ts';
++const f = (id) => facilities.find((row) => row.id === id);
++const copy = f('copy-center'),
++  sunday = (time) => new Date('2026-11-29T' + time + ':00Z');
++const notice = {
++  id: 'work',
++  facilityId: 'copy-center',
++  type: 'Closure',
++  closureStart: sunday('08:40').toISOString(),
++  closureEnd: sunday('08:50').toISOString(),
++};
++test('Cairo opening and closing boundaries use the weekly timetable and preserve unknown hours', () => {
++  assert.equal(availability(copy, [], sunday('06:59')).state, 'closed');
++  assert.equal(availability(copy, [], sunday('07:00')).state, 'open');
++  assert.equal(availability(copy, [], sunday('14:00')).label, 'Closing in 30 min');
++  assert.equal(availability(copy, [], sunday('14:30')).state, 'closed');
++  assert.equal(availability(copy, [], new Date('2026-12-04T09:00Z')).label, 'Closed today');
++  assert.equal(availability(f('eng-labs'), [], sunday('09:00')).state, 'unknown');
++  assert.equal(
++    availability({ ...copy, hours: 'Thu · 10 PM–2 AM' }, [], new Date('2026-12-03T23:00Z')).state,
++    'open'
++  );
++  assert.equal(availability(f('slc-lounge'), [], sunday('22:00')).label, 'Open 24 hours');
++  assert.equal(availability(copy, [], new Date('2026-07-05T06:00:00Z')).state, 'open');
++});
++test('whole-facility closures override hours only during the published window and surface matching open services', () => {
++  assert.equal(availability(copy, [notice], sunday('08:35')).remaining, 5);
++  assert.equal(availability(copy, [notice], sunday('08:40')).label, 'Temporarily closed');
++  assert.equal(availability(copy, [notice], sunday('08:50')).state, 'open');
++  assert.equal(availability(copy, [{ ...notice, closureEnd: undefined }], sunday('08:45')).state, 'open');
++  const rows = alternatives(copy, facilities, [notice], sunday('08:45'));
++  assert.deepEqual(
++    rows.map((row) => [row.facility.id, row.shared]),
++    [['slc-lounge', ['Printing']]]
++  );
++  assert.deepEqual(alternatives(f('pharmacy-clinic'), facilities, [], sunday('20:00')), []);
++  const stored = decodeNotice('test', {
++    ...notice,
++    date: sunday('08:00').toISOString(),
++    en: { title: 'Closed', body: 'Testing' },
++    closureStart: { toDate: () => sunday('08:40') },
++  });
++  assert.equal(decodeNotice('test', stored).closureStart, notice.closureStart);
++});
++test('study spaces must match every selected amenity and older documents remain usable', () => {
++  assert.deepEqual(
++    facilities.filter((r) => matchesStudy(r, ['Wi-Fi', 'Quiet'])).map((r) => r.id),
++    ['library']
++  );
++  assert.deepEqual(
++    facilities.filter((r) => matchesStudy(r, ['Group tables'])).map((r) => r.id),
++    ['slc-lounge']
++  );
++  assert.equal(matchesStudy({ ...copy, amenities: ['Wi-Fi'] }, ['Wi-Fi']), false);
++  assert.equal(matchesStudy(decodeFacility('old', { ...copy, amenities: undefined }), []), false);
++});
++test('planner accounts for both walking legs, time spent, current lectures and closure during a stop', () => {
++  const now = sunday('08:35'),
++    lecture = { day: 'sun', start: '11:00', end: '12:00', courseName: 'Lab' };
++  assert.equal(nextClass([lecture], now).until, 25);
++  assert.equal(nextClass([lecture], sunday('09:00')).ongoing, lecture);
++  assert.equal(nextClass([lecture], sunday('10:00')).next, undefined);
++  assert.equal(visitEstimate(copy, [], now, 25, 5, 5, 3), 'You have 12 min to spare.');
++  assert.equal(visitEstimate(copy, [], now, 25, 5, 25, 3), 'You would be 8 min late.');
++  assert.equal(visitEstimate(copy, [], now, 25, 5, 17, 3), 'You would arrive just as class starts.');
++  assert.match(visitEstimate(copy, [notice], now, 25, 1, 5, 3), /closes before/);
++  assert.match(visitEstimate(copy, [notice], now, 25, 5, 5, 3), /closed when/);
++});

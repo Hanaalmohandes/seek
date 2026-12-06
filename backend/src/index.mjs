@@ -11,3 +11,4 @@ export const updateLecture = onCall(async request => {
 });
 
 export { notifyFacilityDevices } from './facilityPush.mjs';
+export { facilityCrowd } from './facilityCrowd.mjs';

@@ -1,6 +1,8 @@
 import { isFacility, isNotice } from './catalogValidation';
 import { onAuthStateChanged, signInAnonymously } from 'firebase/auth';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { collection, doc, onSnapshot, runTransaction, serverTimestamp } from 'firebase/firestore';
+import { httpsCallable } from 'firebase/functions';
+import { validateReport, type Issue } from '../logic';
 import { emulatorHost, firebaseConfigured, firebaseSession } from '@/services/firebase';
 import type { Facility, Notice } from '../types';
 
@@ -32,7 +34,10 @@ export function subscribeCatalog(onFacilities: (rows: Facility[]) => void, onNot
       subscriptions.push(onSnapshot(collection(db, 'announcements'), snapshot => {
         const rows = snapshot.docs.map(doc => {
           const data = doc.data();
-          return { ...data, id: doc.id, date: typeof data.date === 'string' ? data.date : data.date?.toDate?.().toISOString().slice(0,10) };
+          const iso = (value: unknown) => value && typeof value === 'object' && 'toDate' in value && typeof value.toDate === 'function' ? (value.toDate() as Date).toISOString() : typeof value === 'string' ? value : undefined;
+          const { closureStart, closureEnd, ...rest } = data;
+          const window = iso(closureStart) && iso(closureEnd) ? { closureStart: iso(closureStart), closureEnd: iso(closureEnd) } : {};
+          return { ...rest, ...window, id: doc.id, date: typeof data.date === 'string' ? data.date : data.date?.toDate?.().toISOString().slice(0,10) };
         }) as Notice[];
         if (!rows.every(isNotice)) { onError(); return; }
         onNotices(rows.sort((a,b) => b.date.localeCompare(a.date)));
@@ -40,4 +45,28 @@ export function subscribeCatalog(onFacilities: (rows: Facility[]) => void, onNot
     });
   } catch { onError(); }
   return () => { active = false; stopReading(); stopAuth(); };
+}
+
+export async function submitIssue(issue: Issue) {
+  const error = validateReport(issue);
+  if (error) throw new Error(error);
+  if (!catalogConfigured) throw new Error('Connect to the campus service to send a report.');
+  const { auth, db } = await catalogSession();
+  const uid = auth.currentUser!.uid;
+  const ref = doc(collection(db, 'reports'));
+  await runTransaction(db, async tx => {
+    const facility = await tx.get(doc(db, 'facilities', issue.facilityId));
+    if (!facility.exists()) throw new Error('Facility unavailable');
+    tx.set(ref, { ...issue, message: issue.message.trim(), ownerId: uid, status: 'new', createdAt: serverTimestamp() });
+  });
+}
+
+export const crowdLevels = ['Quiet', 'Moderate', 'Busy'] as const;
+export type CrowdLevel = (typeof crowdLevels)[number];
+export type Crowd = { counts: Record<CrowdLevel, number>; own: CrowdLevel | null; latestAgeMs: number | null; expiresInMs: number | null };
+export async function fetchCrowd(facilityId: string, level?: CrowdLevel) {
+  if (!catalogConfigured) throw new Error('Campus service unavailable');
+  const { functions } = await catalogSession();
+  const call = httpsCallable<{ facilityId: string; level?: CrowdLevel }, Crowd>(functions, 'facilityCrowd', { timeout: 12000 });
+  return (await call(level ? { facilityId, level } : { facilityId })).data;
 }

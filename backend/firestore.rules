@@ -44,7 +44,9 @@ service cloud.firestore {
     match /facilities/{id} {
       allow read: if signedIn();
       allow create, update: if maintainer() && request.resource.data.keys().hasOnly(
-        ['name','category','building','locationId','description','hours','services'])
+        ['name','category','building','locationId','description','hours','services','amenities'])
+        && request.resource.data.get('amenities', []) is list
+        && request.resource.data.get('amenities', []).hasOnly(['Quiet','Power sockets','Wi-Fi','Group tables'])
         && text(request.resource.data.name, 120)
         && text(request.resource.data.building, 100)
         && text(request.resource.data.locationId, 96)
@@ -52,17 +54,36 @@ service cloud.firestore {
         && text(request.resource.data.hours, 160)
         && request.resource.data.category in ['Library','Cafeteria','Clinic','Labs','Services']
         && request.resource.data.services is list && request.resource.data.services.size() <= 50;
+      match /crowdReports/{uid} {
+        allow read, write: if false;
+      }
     }
     match /announcements/{id} {
       allow read: if signedIn();
       allow create, update: if maintainer() && request.resource.data.keys().hasOnly(
-        ['facilityId','type','en','ar','date','notify'])
+        ['facilityId','type','en','ar','date','notify','closureStart','closureEnd'])
         && text(request.resource.data.facilityId, 96)
         && exists(/databases/$(database)/documents/facilities/$(request.resource.data.facilityId))
         && request.resource.data.type in ['Maintenance','Closure','Hours']
         && translated(request.resource.data.en) && translated(request.resource.data.ar)
         && request.resource.data.date is timestamp
-        && request.resource.data.notify is bool;
+        && request.resource.data.notify is bool
+        && ((!('closureStart' in request.resource.data) && !('closureEnd' in request.resource.data)) ||
+            (request.resource.data.type == 'Closure' && request.resource.data.closureStart is timestamp
+             && request.resource.data.closureEnd is timestamp && request.resource.data.closureStart < request.resource.data.closureEnd));
+    }
+    match /reports/{id} {
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['facilityId','category','message','ownerId','status','createdAt'])
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.facilityId is string
+        && exists(/databases/$(database)/documents/facilities/$(request.resource.data.facilityId))
+        && request.resource.data.category in ['Incorrect information','Access issue','Maintenance','Other']
+        && request.resource.data.message is string
+        && request.resource.data.message.size() >= 10 && request.resource.data.message.size() <= 500
+        && request.resource.data.message.matches('(?s)\\S.*\\S')
+        && request.resource.data.status == 'new' && request.resource.data.createdAt == request.time;
+      allow read, update, delete: if false;
     }
     match /pushTokens/{token} {
       allow create, update: if signedIn() && validToken(token) && request.resource.data.ownerId == request.auth.uid;

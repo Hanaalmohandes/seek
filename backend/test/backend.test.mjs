@@ -7,6 +7,8 @@ import { getAuth as adminAuth } from 'firebase-admin/auth';
 import { createUserWithEmailAndPassword, signInAnonymously } from 'firebase/auth';
 import { doc, getDoc, getDocs, getDocsFromServer, setDoc, collection, Timestamp, terminate, serverTimestamp } from 'firebase/firestore';
 import { getBytes, ref } from 'firebase/storage';
+import { addDoc, getDocs as listDocs } from 'firebase/firestore';
+import { connectFunctionsEmulator, getFunctions, httpsCallable } from 'firebase/functions';
 import { createSeekClient } from '../client/seek.mjs';
 
 import { startLocalCallable } from '../scripts/local-callable.mjs';
@@ -46,10 +48,10 @@ after(async () => {
 });
 
 test('seed is repeatable and the app reads joined bilingual campus data', async () => {
-  assert.match(seed(), /added: 8/);
+  assert.match(seed(), /added: 9/);
   assert.match(seed(), /added: 0/);
   const facilities = await once((ok,fail) => a.watchFacilities(ok,fail));
-  assert.equal(facilities.length,5);
+  assert.equal(facilities.length,6);
   assert.ok(facilities.some(f => f.locationId === 'library'));
   const notices = await once((ok,fail) => a.watchNotices('library',ok,fail));
   assert.equal(notices.length,1);
@@ -202,4 +204,41 @@ test('app sign-up path: profile document, UUID lecture IDs and every campus room
   const visitor = makeClient('anonymous-visitor');
   const anon = await signInAnonymously(visitor.auth);
   await assert.rejects(setDoc(doc(visitor.db, 'users', anon.user.uid), { name: 'Visitor', studentId: '123456', faculty: 'ICS', email: null }), { code: 'permission-denied' });
+});
+
+test('crowd reports: one current vote per account, counted across students, with input and sign-in checks', async () => {
+  seed();
+  const crowd = name => {
+    const { app } = clients.find(row => row.app.name === name);
+    const functions = getFunctions(app, 'us-central1');
+    try { connectFunctionsEmulator(functions, '127.0.0.1', 5001); } catch {}
+    return httpsCallable(functions, 'facilityCrowd');
+  };
+  await crowd('A')({ facilityId: 'library', level: 'Busy' });
+  await crowd('B')({ facilityId: 'library', level: 'Quiet' });
+  const changed = (await crowd('B')({ facilityId: 'library', level: 'Busy' })).data;
+  assert.deepEqual(changed.counts, { Quiet: 0, Moderate: 0, Busy: 2 });
+  assert.equal(changed.own, 'Busy');
+  assert.ok(changed.expiresInMs > 0 && changed.expiresInMs <= 30 * 60000);
+  const read = (await crowd('A')({ facilityId: 'library' })).data;
+  assert.equal(read.counts.Busy, 2);
+  await assert.rejects(crowd('A')({ facilityId: 'library', level: 'Packed' }), { code: 'functions/invalid-argument' });
+  await assert.rejects(crowd('A')({ facilityId: 'no-such-place' }), { code: 'functions/not-found' });
+  const response = await fetch('http://127.0.0.1:5001/demo-seek/us-central1/facilityCrowd', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: { facilityId: 'library' } }),
+  });
+  assert.equal(response.status, 401);
+});
+
+test('issue reports: owners can file valid reports only, and nobody can read them back', async () => {
+  seed();
+  const reports = collection(a.db, 'reports');
+  const valid = { facilityId: 'copy-center', category: 'Maintenance', message: 'The binding machine is broken.', ownerId: uid, status: 'new', createdAt: serverTimestamp() };
+  await addDoc(reports, valid);
+  await assert.rejects(addDoc(reports, { ...valid, message: 'short' }));
+  await assert.rejects(addDoc(reports, { ...valid, ownerId: b.auth.currentUser.uid }));
+  await assert.rejects(addDoc(reports, { ...valid, facilityId: 'no-such-place' }));
+  await assert.rejects(addDoc(reports, { ...valid, category: 'Gossip' }));
+  await assert.rejects(addDoc(reports, { ...valid, status: 'resolved' }));
+  await assert.rejects(listDocs(reports));
 });

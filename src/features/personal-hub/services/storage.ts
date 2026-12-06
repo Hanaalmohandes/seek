@@ -46,7 +46,6 @@ export async function getPreferences(): Promise<Preferences> {
     const times = ['10 minutes before', '15 minutes before', '30 minutes before', '1 hour before'];
     return {
       remindersEnabled: typeof p.remindersEnabled === 'boolean' ? p.remindersEnabled : true,
-      language: p.language === 'ar' ? 'ar' : 'en',
       reminderTime: typeof p.reminderTime === 'string' && times.includes(p.reminderTime) ? p.reminderTime : DEFAULT_PREFERENCES.reminderTime,
     };
   } catch { return { ...DEFAULT_PREFERENCES }; }
