@@ -19,7 +19,15 @@ export function cloudScheduleStore(locationIds: string[]) {
   function change(uid: string, send: (rows: Lecture[]) => Change) {
     const operation = pending.then(async () => {
       const request = send(await read(uid));
-      await httpsCallable(firebaseSession().functions, 'updateLecture')(request);
+      const { auth, functions } = firebaseSession();
+      const call = httpsCallable(functions, 'updateLecture');
+      try { await call(request); }
+      catch (err) {
+        if ((err as { code?: string }).code !== 'functions/unauthenticated' || !auth.currentUser) throw err;
+        await auth.currentUser.getIdToken(true);
+        try { await call(request); }
+        catch { throw new Error('Your sign-in has expired. Sign out and sign in again, then save.'); }
+      }
       return read(uid);
     });
     pending = operation.then(() => {}, () => {});

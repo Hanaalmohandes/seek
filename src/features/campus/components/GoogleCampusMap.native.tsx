@@ -25,16 +25,17 @@ export function GoogleCampusMap() {
     }
   }
   const settings = Constants.expoConfig?.extra;
-  const configured =
+  const googleTiles =
     Platform.OS === 'android'
       ? settings?.androidMapsConfigured === true ||
         Constants.executionEnvironment === ExecutionEnvironment.StoreClient
       : settings?.iosMapsConfigured === true &&
         Constants.executionEnvironment !== ExecutionEnvironment.StoreClient;
+  const configured = googleTiles || Platform.OS === 'ios';
   return (
     <View className="gap-2 px-5">
       <AppButton
-        label={open ? 'Close Google map' : 'View campus on Google Maps'}
+        label={open ? 'Close map' : 'View campus map'}
         variant="secondary"
         icon="map-outline"
         onPress={() => setOpen((value) => !value)}
@@ -42,7 +43,7 @@ export function GoogleCampusMap() {
       {open &&
         (configured ? (
           <MapView
-            provider={PROVIDER_GOOGLE}
+            provider={googleTiles ? PROVIDER_GOOGLE : undefined}
             style={{ height: 160 }}
             initialRegion={{ ...campus, latitudeDelta: 0.012, longitudeDelta: 0.012 }}
           >
