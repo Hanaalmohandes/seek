@@ -63,7 +63,7 @@ export default function FacilityDetailsScreen() {
           )}
           {!!favoriteError && <Text className="font-body text-sm text-danger">{favoriteError}</Text>}
           <Text className="font-body text-xs text-slate">Verify opening hours with the university before travelling.</Text>
-          <VisitPlanner key={facility.id} facility={facility} notices={announcements} now={now} />
+          <VisitPlanner key={'planner-' + facility.id} facility={facility} notices={announcements} now={now} />
           <Card className="gap-3">
             <Text className="font-heavy text-lg text-navy">Location</Text>
             <Text className="font-body text-base text-slate">
@@ -111,7 +111,7 @@ export default function FacilityDetailsScreen() {
           )}
           <Alternatives facility={facility} facilities={facilities} notices={announcements} now={now} />
           <CrowdCard key={'crowd-' + facility.id} facilityId={facility.id} live={mode === 'live'} />
-          <ReportIssue key={facility.id} facilityId={facility.id} />
+          <ReportIssue key={'report-' + facility.id} facilityId={facility.id} />
         </>
       )}
     </ScrollView>
