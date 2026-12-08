@@ -1,4 +1,3 @@
-/* global __filename */
 const jiti = require('jiti')(__filename);
 const { colors, radius, fonts } = jiti('./src/theme/tokens.ts');
 
